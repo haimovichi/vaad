@@ -1131,13 +1131,32 @@ begin
   end if;
 end $$;
 
+-- A person added by mistake, or left with nothing, is deleted (the super user only): never one with an apartment record (past or
+-- present, in any building), a role, or the super user. Their bank accounts go with them.
+create or replace function public.delete_person(uid bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare em text;
+begin
+  if not public.is_super() then raise exception 'not allowed' using errcode = '42501'; end if;
+  select lower(u.email) into em from public.users u where u.id = uid for update;   -- no record can be added while we check
+  if not found then raise exception 'person not found'; end if;
+  if public.user_is_super(uid) then raise exception 'not allowed' using errcode = '42501'; end if;
+  if exists (select 1 from public.owners o where o.user_id = uid)
+     or exists (select 1 from public.residents r where uid in (r.user_id, r.user2_id))
+     or exists (select 1 from public.resident_people rp where rp.user_id = uid) then raise exception 'person has an apartment record'; end if;
+  if exists (select 1 from public.members m where m.user_id = uid)
+     or exists (select 1 from public.manager_buildings mb where lower(mb.email) = em) then raise exception 'person has a role'; end if;
+  delete from public.managers where lower(email) = em;   -- a manager of no building is no role: it goes with the person
+  delete from public.users where id = uid;
+end $$;
+
 -- every function is callable only by logged-in users
 do $$
 declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);

@@ -630,7 +630,7 @@ function updatePend() {
 
 /* ================= PEOPLE ================= */
 // A person of the users table (the super user adds and edits them): name, phone, email and bank accounts.
-function personDialog(u) {
+function personDialog(u, deletable) {   // deletable: no apartment record and no role anywhere
   const edit = !!u; const val = (k) => (edit ? u[k] || '' : '');
   const canCommittee = BLD.grantable.includes('committee');   // whoever may give the committee role
   const cm = edit && u.id ? PEOPLE.members.find((m) => m.building_id === BLD.id && m.user_id === u.id && m.role === 'committee') : null;
@@ -702,6 +702,14 @@ function personDialog(u) {
   return Vaad.form({
     title: edit ? `עריכת ${(val('first') + ' ' + val('last')).trim() || val('email') || 'אדם'}` : 'הוספת אדם',
     ok: edit ? 'שמור' : 'הוסף',
+    extra: deletable && ME.isSuper ? {
+      label: 'מחק אדם',
+      run: async () => {
+        if (!(await Vaad.ask({ ok: 'מחק', text: `למחוק לצמיתות את ${(val('first') + ' ' + val('last')).trim() || val('email') || 'האדם'}? גם חשבונות הבנק הרשומים יימחקו, ואי אפשר לבטל.` }))) return null;
+        await api('DELETE', '/api/user/' + u.id);
+        return 'deleted';
+      },
+    } : null,
     fields: [
       { k: 'detSec', type: 'section', label: 'פרטים' },
       { k: 'first', label: 'שם פרטי', width: 110, value: val('first'), row: 'name' },
@@ -776,6 +784,7 @@ $('#pNew').onclick = async () => { if (await personDialog(null)) { toast('נוס
 
 /* One table of people: each person once, with every tie they have (apartments owned, apartments rented, app access) */
 let PEOPLE = null;
+let PLOOSE = new Set();   // people with nothing tied to them (the super user may delete them)
 async function loadPeople() {
   $('#pNew').classList.remove('hide');   // whoever manages the building adds people
   PEOPLE = await api('GET', '/api/people');
@@ -808,6 +817,7 @@ function renderPeople() {
   const isLoose = (u) => !!(ME.isSuper && u.id && u.email !== ME.email && !here[u.id] && !tied.has(u.id) && !PEOPLE.managers.some((x) => x.email === u.email && x.buildings.length));
   const byEmail = {};
   const people = (PEOPLE.users || []).map((u) => { if (u.email) byEmail[u.email] = u; return { u, rs: chipsFor(u), loose: isLoose(u) }; });
+  PLOOSE = new Set(people.filter((p) => p.loose).map((p) => p.u.id));
   // logins that have no users row yet (a manager added by email, the super user): shown read-only
   for (const x of PEOPLE.managers) if (!byEmail[x.email]) { const u = { id: null, email: x.email, first: '', last: '', phone: '', account: '' }; byEmail[x.email] = u; people.push({ u, rs: chipsFor(u) }); }
   if (ME.isSuper && !byEmail[ME.email]) people.push({ u: { id: null, email: ME.email, first: '', last: '', phone: '', account: '' }, rs: [{ b: null, t: 'מנהל על · כל הבניינים', k: 'super' }] });
@@ -868,7 +878,7 @@ $('#pTable').onclick = async (e) => {
     return renderPeople();
   }
   const pe = e.target.closest('[data-pe]');
-  if (pe) { if (await personDialog(PEOPLE.users.find((x) => String(x.id) === pe.dataset.pe))) { toast('נשמר'); loadPeople(); } return; }
+  if (pe) { const u = PEOPLE.users.find((x) => String(x.id) === pe.dataset.pe); const done = await personDialog(u, PLOOSE.has(u.id)); if (done) { toast(done === 'deleted' ? 'נמחק' : 'נשמר'); loadPeople(); } return; }
   const rm = e.target.closest('a[data-rm]');
   if (rm) { e.preventDefault(); if (!(await Vaad.ask({ ok: 'הסר', text: 'להסיר את הרשאת הכניסה?' }))) return; try { await api('DELETE', '/api/member/' + rm.dataset.rm); loadPeople(); } catch (err) { toast(err.message); } return; }
   const px = e.target.closest('tr[data-x]');

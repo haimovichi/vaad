@@ -114,6 +114,7 @@ window.Vaad = (function () {
   }
   // In-page form dialog for adding or editing one record. Vaad.form({ title, fields, ok, onSubmit }) -> true after a save, null when cancelled.
   // fields: { k, label, type: text | tel | email | number | select | check | note | custom, digits: n (digits only, at most n), build(box, notify) -> getter (custom), value, options: [{ v, t }], width, ltr, show(vals), lock(vals) + fill(vals) (disabled, showing fill), text(vals) (a note), hint }
+  // extra: { label, run } is a second action (delete); the dialog closes with what run() returns, when it returns something
   // also: { type: 'section', label } (a heading); { k, type: 'fold', label (its button), text(vals) (the line beside it), once (the button goes away when pressed) } with fold: k on the fields it opens
   // onSubmit(vals) may throw: the message appears inside the dialog and the dialog stays open, so nothing typed is lost.
   function form(o) {
@@ -168,12 +169,20 @@ window.Vaad = (function () {
       const acts = document.createElement('div'); acts.className = 'acts';
       const okB = document.createElement('button'); okB.className = 'b'; okB.textContent = o.ok || 'שמור';
       const noB = document.createElement('button'); noB.className = 'g'; noB.textContent = o.cancel || 'ביטול';
-      acts.append(okB, noB); const foot = document.createElement('div'); foot.className = 'fm-foot'; foot.append(err, acts); d.appendChild(foot); bg.appendChild(d); document.body.appendChild(bg);   // save and cancel stay in view while the fields scroll
+      acts.append(okB, noB);
+      const exB = o.extra ? document.createElement('button') : null;
+      if (exB) { exB.type = 'button'; exB.className = 'g danger'; exB.textContent = o.extra.label; acts.appendChild(exB); }
+      const foot = document.createElement('div'); foot.className = 'fm-foot'; foot.append(err, acts); d.appendChild(foot); bg.appendChild(d); document.body.appendChild(bg);   // save and cancel stay in view while the fields scroll
       const done = (v) => { bg.remove(); document.removeEventListener('keydown', key, true); res(v); };
       let busy = false;
       const save = async () => {
         if (busy) return; busy = true; okB.disabled = true; err.textContent = '';
         try { await o.onSubmit(vals()); done(true); } catch (e) { err.textContent = e.message; busy = false; okB.disabled = false; }
+      };
+      if (exB) exB.onclick = async () => {
+        if (busy) return; busy = true; err.textContent = '';
+        try { const r = await o.extra.run(); if (r) return done(r); } catch (e) { err.textContent = e.message; }
+        busy = false;
       };
       const key = (e) => { if (e.key === 'Escape') done(null); else if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); save(); } };
       document.addEventListener('keydown', key, true);
@@ -462,7 +471,7 @@ window.Vaad = (function () {
         await refreshUsers();
         // everyone who owns or rents in any building, so a person with no tie anywhere can be told apart
         const linked = new Set();
-        for (const [table, cols] of [['owners', 'user_id'], ['residents', 'user_id, user2_id']]) {
+        for (const [table, cols] of [['owners', 'user_id'], ['residents', 'user_id, user2_id'], ['resident_people', 'user_id']]) {
           for (let from = 0; ; from += 1000) {
             const { data, error } = await c.from(table).select(cols).order('id').range(from, from + 999);
             if (error) throw new Error(error.message);
@@ -480,6 +489,11 @@ window.Vaad = (function () {
         users.set(data.id, data);
         await syncAccounts(data.id, u.account);
         return userOut(data, accts);
+      },
+      async deletePerson(id) {
+        const { error } = await c.rpc('delete_person', { uid: id });
+        if (error) throw new Error(/apartment record/.test(error.message) ? 'אי אפשר למחוק: יש לאדם רשומת דירה' : /has a role/.test(error.message) ? 'אי אפשר למחוק: יש לאדם תפקיד' : error.code === '42501' ? 'אין לך הרשאה' : error.message);
+        users.delete(id);
       },
       async updateUser(id, patch) {
         const row = {}; for (const [k, col] of Object.entries(USER_COLS)) if (k in patch) row[col] = String(patch[k] || '').trim() || null;
@@ -699,6 +713,12 @@ window.Vaad = (function () {
       async listMembers() { return members; },
       async listPeople() { return { members: members.map((m) => ({ ...m, building_id: 1 })), managers, users }; },
       async addUser(u) { const row = { id: nextId++, email: u.email || '', first: u.first || '', last: u.last || '', phone: u.phone || '', account: u.account || '' }; users = users.concat(row); return row; },
+      async deletePerson(id) {
+        const d = await this.load(); const u = users.find((x) => x.id === id); if (!u) throw new Error('לא נמצא');
+        if (d.owners.some((o) => o.userId === id) || d.residents.some((r) => [r.userId, r.user2Id, ...(r.others || []).map((o) => o.userId)].includes(id))) throw new Error('אי אפשר למחוק: יש לאדם רשומת דירה');
+        if (members.some((m) => m.user_id === id) || managers.some((m) => u.email && m.email === u.email && m.buildings.length)) throw new Error('אי אפשר למחוק: יש לאדם תפקיד');
+        users = users.filter((x) => x.id !== id);
+      },
       async updateUser(id, patch) { users = users.map((x) => (x.id === id ? { ...x, ...patch } : x)); return uOf(id); },
       async addMember(m) { let u = users.find((x) => x.email === m.email); if (!u) { u = { id: nextId++, email: m.email, first: '', last: '', phone: '', account: '' }; users = users.concat(u); } const row = { ...m, id: nextId++, user_id: u.id }; members = members.concat(row); return row; },
       async updateMember(id, patch) { members = members.map((x) => (x.id === id ? { ...x, ...patch } : x)); return members.find((x) => x.id === id); },

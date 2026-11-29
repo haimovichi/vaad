@@ -247,6 +247,35 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     });
     report(gone === 0, 'super', 'deleting a person deletes their bank accounts', 0, gone);
   }
+  {
+    // deleting a person: the super user only, and only one with no apartment record and no role anywhere
+    const del = (setup) => asUser('super@x.com', async (q) => {
+      await q("insert into users(first_name, phone, email) values ('Gone', '000-1', 'gone@x.com')");
+      await q("insert into bank_accounts(user_id, account) values (t_pid('000-1'), '4343')");
+      if (setup) await q(setup);
+      await q("select public.delete_person(t_pid('000-1'))");
+      return (await q("select count(*)::int n from users where phone = '000-1'")).rows[0].n;
+    });
+    for (const [name, setup, want] of [
+      ['deletes a person with nothing tied to them', null, 0],
+      ['deletes a manager of no building', "insert into managers(email) values ('gone@x.com')", 0],
+      ['never deletes an owner', "insert into owners(building_id, apt, user_id) values (1, 8, t_pid('000-1'))", 'ERR'],
+      ['never deletes a previous tenant', "update residents set user2_id = t_pid('000-1') where key = '8-old'", 'ERR'],
+      ['never deletes a third household member', "insert into resident_people(building_id, resident_id, user_id) select 1, id, t_pid('000-1') from residents where key = '9-a'", 'ERR'],
+      ['never deletes a committee member', "insert into members(building_id, user_id, role) values (2, t_pid('000-1'), 'committee')", 'ERR'],
+    ]) { const got = await del(setup); report(got === want, 'super', name, want, got); }
+    const mgr = await asUser('super@x.com', async (q) => {
+      await q("insert into users(first_name, email) values ('Mgr', 'gone@x.com')");
+      await q("insert into managers(email) values ('gone@x.com')");
+      await q("insert into manager_buildings(building_id, email) values (1, 'gone@x.com')");
+      await q("select public.delete_person(t_uid('gone@x.com'))");
+      return 'deleted';
+    });
+    report(mgr === 'ERR', 'super', 'never deletes a buildings manager', 'ERR', mgr);
+  }
+  for (const [who, email] of [['committee1', 'c1@x.com'], ['manager12', 'm12@x.com'], ['tenant8', 't8@x.com'], ['stranger', 'nobody@x.com'], ['anon', null]]) {
+    await blocked(who, email, 'delete_person', "select public.delete_person(t_pid('050-0'))");
+  }
   await value('tenant8', 't8@x.com', 'a tenant cannot read another user', "select count(*)::int from users where phone = '050-8'", 0);
   await rows('super', 'super@x.com', 'super edits a user', "update users set last_name = 'X' where email = 't8@x.com'", 1);
   await rows('super', 'super@x.com', 'super adds a user', "insert into users(first_name) values ('Walk-in')", 1);

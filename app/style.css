@@ -141,6 +141,7 @@ details.old summary{cursor:pointer;color:var(--mute);font-size:14px;padding:6px 
 .dlg .fm .f input,.dlg .fm .f select{box-sizing:border-box}
 .dlg .fm-row{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;flex-basis:100%}
 .dlg .fm-row .fm-check{margin-bottom:6px}
+.dlg .acts .danger{margin-inline-start:auto;color:var(--unpaid);border-color:var(--unpaid)}
 .dlg .fm-sec{flex-basis:100%;font-weight:600;font-size:15px;border-bottom:1px solid var(--line);padding-bottom:4px;margin-top:8px}
 .dlg .fm-sec:first-child{margin-top:0}
 .dlg .fm-fold{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
