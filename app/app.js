@@ -700,10 +700,10 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
     ...(ME.isSuper ? [{ k: 'mgr', label: 'מנהל בניין', type: 'check', value: isMgr, lock: (v) => noEmail(v) && !isMgr, row: 'roles' }] : []),
   ];
   return Vaad.form({
-    title: edit ? `עריכת ${(val('first') + ' ' + val('last')).trim() || val('email') || 'אדם'}` : 'הוספת אדם',
+    title: edit ? `עריכת ${(val('first') + ' ' + val('last')).trim() || val('email') || 'אדם'}` : 'אדם חדש',
     ok: edit ? 'שמור' : 'הוסף',
     extra: deletable && ME.isSuper ? {
-      label: 'מחק אדם',
+      label: 'מחיקה',
       run: async () => {
         if (!(await Vaad.ask({ ok: 'מחק', text: `למחוק לצמיתות את ${(val('first') + ' ' + val('last')).trim() || val('email') || 'האדם'}? גם חשבונות הבנק הרשומים יימחקו, ואי אפשר לבטל.` }))) return null;
         await api('DELETE', '/api/user/' + u.id);
