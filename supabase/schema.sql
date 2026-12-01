@@ -1223,12 +1223,12 @@ begin
   return oid;
 end $$;
 
--- Remove an owner record; the person's apartment-owner access to that apartment goes with it.
+-- Remove an owner record recorded by mistake (the super user only); the person's apartment-owner access goes with it.
 create or replace function public.remove_owner(b bigint, owner_id bigint) returns void
 language plpgsql security definer set search_path = public as $$
 declare o record;
 begin
-  if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
+  if not public.is_super() then raise exception 'not allowed' using errcode = '42501'; end if;
   select * into o from public.owners x where x.id = owner_id and x.building_id = b;
   if not found then raise exception 'no such owner'; end if;
   delete from public.owners where id = o.id;
@@ -1457,6 +1457,20 @@ begin
   foreach t in array array['apartments','residents','owners','resident_people','tariffs','collections','owner_payments','payments','pending_payments','meta'] loop
     execute format($p$create policy manage_all on public.%I for all to authenticated using (public.can_manage(building_id)) with check (public.can_manage(building_id))$p$, t);
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+  end loop;
+end $$;
+
+-- removing a record (an apartment, a tenancy, a household row, an ownership) is the super user's alone, also by direct
+-- request; whoever manages the building ends a tenancy or an ownership instead. The functions above still do their own removals.
+do $$
+declare t text;
+begin
+  foreach t in array array['apartments','residents','resident_people','owners'] loop
+    execute format('drop policy manage_all on public.%I', t);
+    execute format($p$create policy manage_read on public.%I for select to authenticated using (public.can_manage(building_id))$p$, t);
+    execute format($p$create policy manage_add on public.%I for insert to authenticated with check (public.can_manage(building_id))$p$, t);
+    execute format($p$create policy manage_edit on public.%I for update to authenticated using (public.can_manage(building_id)) with check (public.can_manage(building_id))$p$, t);
+    execute format($p$create policy super_remove on public.%I for delete to authenticated using (public.is_super())$p$, t);
   end loop;
 end $$;
 

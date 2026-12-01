@@ -635,6 +635,17 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     is('super', 'connects a person to a second building', 1, await linked('super@x.com', 1, other));
   }
 
+  // removing records directly: the super user only
+  for (const [who, email, mine] of [['committee1', 'c1@x.com', false], ['manager12', 'm12@x.com', false], ['tenant8', 't8@x.com', false], ['super', 'super@x.com', true]]) {
+    for (const [what, sql] of [['a tenancy', "delete from residents where building_id = 1 and key = '9-a'"], ['an ownership', 'delete from owners where building_id = 1'], ['a household row', 'delete from resident_people where building_id = 1']]) {
+      await db.exec('begin');
+      await db.exec("delete from payments where key = '9-a'");
+      await db.exec("select set_config('request.jwt.claims', '" + JSON.stringify({ email }) + "', true)"); await db.exec('set local role authenticated');
+      const n = (await db.query(sql)).affectedRows; await db.exec('rollback');
+      report(mine ? n > 0 : n === 0, who, 'direct delete of ' + what, mine ? 'removed' : 'refused', n);
+    }
+  }
+
   // save_pending_credits: unsure credits are stored without an apartment, with a suggestion
   {
     const setup = `
@@ -1210,12 +1221,16 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       const r = await as('c1@x.com', (q) => add(q, ...args));
       report(r === 'ERR', 'committee1', `add_owner refuses ${what}`, 'ERR', r === 'ERR' ? r : 'ok');
     }
-    const rm = await as('c1@x.com', async (q) => {
+    const rm = await as('super@x.com', async (q) => {
       const id = await add(q, 41, 'שי', 'עם-מייל', '050-41', 'owner41@x.com');
       await q('select public.remove_owner(1, $1)', [id]);
       return [(await q('select count(*)::int n from owners where id = $1', [id])).rows[0].n, (await q("select count(*)::int n from members where apt = 41 and role = 'apt_owner'")).rows[0].n];
     });
-    report(rm !== 'ERR' && rm[0] === 0 && rm[1] === 0, 'committee1', "removing an owner also removes their apartment-owner access", '0 / 0', rm === 'ERR' ? rm : JSON.stringify(rm));
+    report(rm !== 'ERR' && rm[0] === 0 && rm[1] === 0, 'super', "removing an owner also removes their apartment-owner access", '0 / 0', rm === 'ERR' ? rm : JSON.stringify(rm));
+    for (const [who, email] of [['committee1', 'c1@x.com'], ['manager12', 'm12@x.com']]) {
+      const r = await as(email, async (q) => { const id = await add(q, 41, 'שי', 'ל', '050-77'); await q('select public.remove_owner(1, ' + id + ')'.replace('$1', id)); });
+      report(r === 'ERR', who, 'remove_owner is for the super user only', 'ERR', r === 'ERR' ? r : 'ok');
+    }
     for (const [who, email] of [['manager12', 'm12@x.com'], ['super', 'super@x.com']]) {
       const r = await as(email, (q) => add(q, 41, 'א', 'בדיקה', '1'));
       report(r !== 'ERR', who, 'add_owner: allowed', 'ok', r === 'ERR' ? r : 'ok');
