@@ -150,7 +150,7 @@ create table if not exists public.tariffs (
 
 -- A row without a month is a monthly rate, running from (year, from_month; empty = January) until the next rate of its kind:
 -- the base (no apartment) or one apartment's own, where an empty amount means back to the base. A row with a month is a
--- one-off surcharge. The block below runs once, when from_month is added: until then a rate lasted for its year only.
+-- one-off charge (now in collections, below). The block below runs once, when from_month is added: until then a rate lasted for its year only.
 do $$
 begin
   if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tariffs' and column_name = 'from_month') then
@@ -173,15 +173,32 @@ alter table public.tariffs add  constraint tariffs_from_chk check (from_month is
 alter table public.tariffs drop constraint if exists tariffs_amount_chk;
 alter table public.tariffs add  constraint tariffs_amount_chk check (amount is not null or (month is null and apt is not null));
 
--- One rate per kind and starting month, one surcharge per month (for all apartments or for one)
+-- One rate per kind and starting month
 alter table public.tariffs drop constraint if exists tariffs_year_chk;
 alter table public.tariffs add  constraint tariffs_year_chk  check (year between 2000 and 2100);
-alter table public.tariffs drop constraint if exists tariffs_month_chk;
-alter table public.tariffs add  constraint tariffs_month_chk check (month is null or month between 1 and 12);
 alter table public.tariffs drop constraint if exists tariffs_apt_chk;
 alter table public.tariffs add  constraint tariffs_apt_chk   check (apt is null or apt > 0);
 drop index if exists public.tariffs_unique;
 create unique index tariffs_unique on public.tariffs (building_id, year, coalesce(month, 0), coalesce(apt, 0), (case when coalesce(month, 0) = 0 then coalesce(from_month, 1) else 0 end));
+
+-- Special collections: a one-off amount per apartment in one month, for a stated reason, from every apartment (apts empty)
+-- or the listed ones. It is added to what whoever lives there owes that month. Any number per month.
+create table if not exists public.collections (
+  id bigint generated always as identity primary key,
+  building_id bigint not null references public.buildings(id) on delete cascade,
+  y int not null check (y between 2000 and 2100), m int not null check (m between 1 and 12),
+  amount numeric not null check (amount > 0),
+  reason text not null default '',
+  apts int[] check (apts is null or (cardinality(apts) > 0 and 0 < all(apts)))
+);
+create index if not exists collections_building_idx on public.collections(building_id, y, m);
+-- one-off charges used to be rows of tariffs with a month: they move here, and no such row can be added any more
+with moved as (delete from public.tariffs where month is not null returning *)
+insert into public.collections (building_id, y, m, amount, reason, apts)
+  select building_id, year, month, amount, coalesce(note, ''), case when coalesce(apt, 0) = 0 then null else array[apt] end
+    from moved order by year, month, id;
+alter table public.tariffs drop constraint if exists tariffs_month_chk;
+alter table public.tariffs add  constraint tariffs_month_chk check (month is null);
 
 create table if not exists public.payments (
   id bigint generated always as identity primary key,
@@ -397,6 +414,16 @@ begin
                                  'viewer', jsonb_build_object('past', past, 'ownedNow', to_jsonb(owned_now)));
 end $$;
 
+-- the special collections of the caller's own apartments, in the months of their own periods (my_periods)
+create or replace function public.my_collections(b bigint) returns table (y int, m int, apt int, amount numeric, reason text)
+language sql stable security definer set search_path = public as $$
+  select c.y, c.m, a.apt, c.amount, c.reason
+    from public.collections c cross join (select distinct p.apt from public.my_periods(b) p) a
+   where c.building_id = b and (c.apts is null or a.apt = any(c.apts))
+     and exists (select 1 from public.my_periods(b) p where p.apt = a.apt and c.y * 12 + c.m - 1 between p.f and p.t)
+   order by c.y, c.m, c.id, a.apt
+$$;
+
 -- current tenants (names, phones) of the apartments the caller owns
 drop function if exists public.apt_tenants(bigint);
 create or replace function public.apt_tenants(b bigint)
@@ -555,8 +582,8 @@ begin
 end $$;
 
 -- ---------- splitting a credit over months (same rules as allocate() in lib/match.js) ----------
--- What an apartment owes for a month: the monthly rate running then (the apartment's own, else the base), plus one-off
--- surcharges of that month. Same rules as dueFor() in lib/calc.js. Internal helper: not callable from the app.
+-- What an apartment owes for a month: the monthly rate running then (the apartment's own, else the base), plus the special
+-- collections of that month. Same rules as dueFor() in lib/calc.js. Internal helper: not callable from the app.
 create or replace function public.tariff_due(b bigint, a int, y int, m int) returns numeric
 language sql stable security definer set search_path = public as $$
   select coalesce(
@@ -565,8 +592,8 @@ language sql stable security definer set search_path = public as $$
            (select t.amount from public.tariffs t where t.building_id = b and coalesce(t.month, 0) = 0 and coalesce(t.apt, 0) = 0
               and t.year * 12 + coalesce(t.from_month, 1) <= y * 12 + m order by t.year desc, coalesce(t.from_month, 1) desc, t.id limit 1),
            0)
-       + coalesce((select sum(t.amount) from public.tariffs t
-                    where t.building_id = b and t.year = y and t.month = m and coalesce(t.apt, 0) in (0, a)), 0)
+       + coalesce((select sum(c.amount) from public.collections c
+                    where c.building_id = b and c.y = tariff_due.y and c.m = tariff_due.m and (c.apts is null or a = any(c.apts))), 0)
 $$;
 
 -- The tenancy of apartment a covering month index tx (year*12 + month-1): the one whose entry..exit months contain it,
@@ -1276,7 +1303,7 @@ declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
@@ -1302,6 +1329,7 @@ alter table public.residents         enable row level security;
 alter table public.owners            enable row level security;
 alter table public.resident_people   enable row level security;
 alter table public.tariffs          enable row level security;
+alter table public.collections       enable row level security;
 alter table public.payments          enable row level security;
 alter table public.pending_payments  enable row level security;
 alter table public.bank_transactions enable row level security;
@@ -1328,7 +1356,7 @@ drop function if exists public.app_role(bigint);
 do $$
 declare t text;
 begin
-  foreach t in array array['apartments','residents','owners','resident_people','tariffs','payments','pending_payments','meta'] loop
+  foreach t in array array['apartments','residents','owners','resident_people','tariffs','collections','payments','pending_payments','meta'] loop
     execute format($p$create policy manage_all on public.%I for all to authenticated using (public.can_manage(building_id)) with check (public.can_manage(building_id))$p$, t);
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
   end loop;

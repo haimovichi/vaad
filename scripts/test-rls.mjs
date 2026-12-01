@@ -466,7 +466,8 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       insert into apartments(building_id, apt) values (1,20),(1,21),(1,22),(1,23);
       insert into residents(building_id, key, apt, entry_year, entry_month, status) values
         (1,'20-a',20,2026,1,null),(1,'21-a',21,2026,1,null),(1,'22-a',22,2026,1,null);
-      insert into tariffs(building_id, year, month, apt, amount) values (1,2026,null,null,570),(1,2026,null,22,300),(1,2026,3,null,50);
+      insert into tariffs(building_id, year, apt, amount) values (1,2026,null,570),(1,2026,22,300);
+      insert into collections(building_id, y, m, amount, reason) values (1,2026,3,50,'x');
       insert into payments(building_id, key, apt, y, m, amount) values (1,'20-a',20,2026,1,570),(1,'20-a',20,2026,2,285);`;
     const split = async (email, apt, amount, date, already = 0, sql = 'select * from public.split_payment(1, $1, $2, $3, $4)') => {
       await db.exec('begin');
@@ -596,6 +597,13 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     is('ex', 'former tenant: own payments, also one after leaving', [570, 40], await run(setup, 'ex@x.com', amounts));
     is('new', "current tenant: no previous tenant's payments", [570], await run(setup, 'new@x.com', amounts));
     is('ex', 'former tenant cannot read the snapshot table', 0, await run(setup, 'ex@x.com', async (q) => (await q('select * from snapshot')).length));
+    const charges = setup + " insert into collections(building_id, y, m, amount, reason, apts) values"
+      + " (1,2026,2,10,'ex only',null),(1,2026,6,20,'new only',null),(1,2026,3,30,'other apartment','{31}'),(1,2026,4,40,'mine listed','{30}'),(2,2026,2,50,'other building',null);";
+    const reasons = async (q) => (await q('select reason from public.my_collections(1)')).map((r) => r.reason);
+    is('ex', 'former tenant: collections of their months and apartment', ['ex only', 'mine listed'], await run(charges, 'ex@x.com', reasons));
+    is('new', 'current tenant: collections from moving in', ['new only'], await run(charges, 'new@x.com', reasons));
+    is('stranger', 'a stranger gets no collections', [], await run(charges, 'nobody@x.com', reasons));
+    is('ex', 'a former tenant cannot read the collections table', 0, await run(charges, 'ex@x.com', async (q) => (await q('select * from collections')).length));
     // an apartment owner of 31 who sold in 2026-04
     const sold = setup + " insert into users(email, last_name) values ('sold@x.com','Sold');"
       + " insert into owners(building_id, apt, user_id, entry_year, entry_month, exit_year, exit_month) values (1,31,t_uid('sold@x.com'),2025,1,2026,4);"
@@ -880,16 +888,25 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     report(ok1 !== 'ERR' && ok1.length === 1, 'committee1', 'sets the base tariff of a year', 1, ok1 === 'ERR' ? ok1 : ok1.length);
     const ov = await tryAs('c1@x.com', ins('month, apt, amount', '2027, null, 8, 450'));
     report(ov !== 'ERR' && ov.length === 1, 'committee1', "sets an apartment's own tariff", 1, ov === 'ERR' ? ov : ov.length);
-    const su = await tryAs('c1@x.com', ins('month, apt, amount', '2027, 3, null, 50'));
-    report(su !== 'ERR' && su.length === 1, 'committee1', 'sets a one-off surcharge of a month', 1, su === 'ERR' ? su : su.length);
+    const col = (vals) => `insert into collections(building_id, y, m, amount, reason, apts) values (${vals}) returning id`;
+    const su = await tryAs('c1@x.com', col("1, 2027, 3, 50, 'roof', null"));
+    report(su !== 'ERR' && su.length === 1, 'committee1', 'adds a special collection', 1, su === 'ERR' ? su : su.length);
+    const asMonth = await tryAs('c1@x.com', "insert into tariffs(building_id, year, month, amount) values (1, 2027, 3, 1)");
+    report(asMonth === 'ERR', 'committee1', 'a one-off charge can no longer be a tariff row', 'ERR', asMonth === 'ERR' ? asMonth : 'ok');
     const dupBase = await tryAs('c1@x.com', "insert into tariffs(building_id, year, amount) values (1, 2027, 1), (1, 2027, 2)");
     report(dupBase === 'ERR', 'committee1', 'a second base tariff for the same year is refused', 'ERR', dupBase === 'ERR' ? dupBase : 'ok');
     const dupOv = await tryAs('c1@x.com', "insert into tariffs(building_id, year, apt, amount) values (1, 2027, 8, 1), (1, 2027, 8, 2)");
     report(dupOv === 'ERR', 'committee1', "a second own tariff for the same apartment and year is refused", 'ERR', dupOv === 'ERR' ? dupOv : 'ok');
-    const dupSu = await tryAs('c1@x.com', "insert into tariffs(building_id, year, month, amount) values (1, 2027, 3, 1), (1, 2027, 3, 2)");
-    report(dupSu === 'ERR', 'committee1', 'a second surcharge for the same month and apartments is refused', 'ERR', dupSu === 'ERR' ? dupSu : 'ok');
-    const twoSu = await tryAs('c1@x.com', "insert into tariffs(building_id, year, month, apt, amount) values (1, 2027, 3, null, 1), (1, 2027, 3, 8, 2) returning id");
-    report(twoSu !== 'ERR' && twoSu.length === 2, 'committee1', 'a surcharge for all apartments and one for a single apartment can both exist', 2, twoSu === 'ERR' ? twoSu : twoSu.length);
+    const two = await tryAs('c1@x.com', col("1, 2027, 3, 1, 'a', null), (1, 2027, 3, 2, 'b', '{8,9}'"));
+    report(two !== 'ERR' && two.length === 2, 'committee1', 'two special collections in the same month', 2, two === 'ERR' ? two : two.length);
+    for (const [what, vals] of [['month 13', "1, 2027, 13, 1, 'x', null"], ['no amount', "1, 2027, 3, 0, 'x', null"], ['an empty apartment list', "1, 2027, 3, 1, 'x', '{}'"], ['apartment 0', "1, 2027, 3, 1, 'x', '{0}'"]]) {
+      const r = await tryAs('c1@x.com', col(vals));
+      report(r === 'ERR', 'committee1', `a collection with ${what} is refused`, 'ERR', r === 'ERR' ? r : 'ok');
+    }
+    for (const [who, email] of [['committee2', 'c2@x.com'], ['tenant8', 't8@x.com'], ['aptOwner8', 'ao8@x.com'], ['stranger', 'nobody@x.com'], ['anon', null]]) {
+      const r = await tryAs(email, col("1, 2029, 1, 1, 'x', null"));
+      report(r === 'ERR' || r.length === 0, who, 'cannot add a collection to building 1', 'BLOCKED', r === 'ERR' ? r : r.length);
+    }
     for (const [what, vals] of [['month 13', '2027, 13, null, 1'], ['year 1999', '1999, null, null, 1'], ['apartment 0', '2027, null, 0, 1']]) {
       const r = await tryAs('c1@x.com', ins('month, apt, amount', vals));
       report(r === 'ERR', 'committee1', `a tariff with ${what} is refused`, 'ERR', r === 'ERR' ? r : 'ok');

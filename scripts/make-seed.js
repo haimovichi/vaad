@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { snapshot } = require('../lib/snapshot');
+const { splitSurcharges } = require('../lib/calc');
 
 const owner = (process.argv[2] || '').trim().toLowerCase();
 if (!/^\S+@\S+\.\S+$/.test(owner)) { console.error('usage: node scripts/make-seed.js committee-member@example.com [building-id] [building name]'); process.exit(1); }
@@ -50,7 +51,9 @@ sql += ins('apartments', ['apt', 'floor', 'rooms', 'sqm'], db.apartments.map((a)
 sql += ins('residents', ['key', 'apt', 'user_id', 'user2_id', 'role', 'status', 'entry_month', 'entry_year', 'exit_month', 'exit_year'],
   db.residents.map((r, i) => [q(r.key), q(r.apt), resUsers[i][0], resUsers[i][1], q(r.role), q(r.status), q(r.entryMonth), q(r.entryYear), q(r.exitMonth), q(r.exitYear)]));
 sql += ins('owners', ['apt', 'user_id', 'note'], db.owners.map((o, i) => [q(o.apt), ownUsers[i], q(o.note)]));
-sql += ins('tariffs', ['year', 'month', 'apt', 'amount', 'note'], db.tariffs.map((t) => [q(t.year), q(t.month), q(t.apt), q(t.amount), q(t.note)]));
+Object.assign(db, splitSurcharges(db.tariffs));
+sql += ins('tariffs', ['year', 'apt', 'amount', 'note'], db.tariffs.map((t) => [q(t.year), q(t.apt), q(t.amount), q(t.note)]));
+sql += ins('collections', ['y', 'm', 'amount', 'reason', 'apts'], db.collections.map((c) => [q(c.y), q(c.m), q(c.amount), `'${String(c.reason).replace(/'/g, "''")}'`, c.apts ? `'{${c.apts.join(',')}}'` : 'null']));
 sql += ins('payments', ['key', 'apt', 'y', 'm', 'amount', 'method', 'paid_on', 'note', 'ref', 'src', 'tx_key'],
   db.payments.map((p) => [q(p.key), q(p.apt), q(p.y), q(p.m), q(p.amount), q(p.method), q(p.date), q(p.note), q(p.ref), q(p.src), q(p.txKey)]));
 sql += ins('expenses', ['y', 'm', 'd', 'category', 'descr', 'amount', 'method', 'note'], db.expenses.map((e) => [q(e.y), q(e.m), q(e.d), q(e.category), q(e.desc), q(e.amount), q(e.method), q(e.note)]));

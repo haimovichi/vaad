@@ -31,7 +31,8 @@ const synthetic = {
     R('9-a', 9, 'רוני', "ג'ורג'"),
   ],
   owners: [{ apt: 8, first: 'רות', last: 'עמית', phone: '', account: '99001' }],
-  tariffs: [{ year: 2026, amount: 570 }, { year: 2026, apt: 3, amount: 400 }, { year: 2026, month: 3, amount: 50 }, { year: 2027, amount: 600 }, { year: 2026, fromMonth: 5, amount: 590 }, { year: 2026, fromMonth: 6, apt: 3, amount: null }],
+  tariffs: [{ year: 2026, amount: 570 }, { year: 2026, apt: 3, amount: 400 }, { year: 2027, amount: 600 }, { year: 2026, fromMonth: 5, amount: 590 }, { year: 2026, fromMonth: 6, apt: 3, amount: null }],
+  collections: [{ y: 2026, m: 3, amount: 50, apts: null }, { y: 2026, m: 4, amount: 75, apts: [3, 4] }, { y: 2026, m: 4, amount: 25, apts: null }],
   payments: [{ key: '2-a', apt: 2, y: 2026, m: 1, amount: 570 }, { key: '2-a', apt: 2, y: 2026, m: 2, amount: 285 }, { key: '3-a', apt: 3, y: 2026, m: 1, amount: 400 }],
   aliases: { 'ישראל ישראלי': 5 },
   bankSeen: {}, refSeen: {}, ignored: {},
@@ -81,7 +82,9 @@ async function load(db) {
   sql += `insert into apartments(building_id, apt) values ${db.apartments.map((a) => `(1, ${a.apt})`).join(',')};\n`;
   sql += `insert into residents(building_id, key, apt, user_id, user2_id, status, entry_month, entry_year, exit_month, exit_year) values ${db.residents.map((r, i) => `(1, ${q(r.key)}, ${r.apt}, ${res[i][0]}, ${res[i][1]}, ${q(r.status)}, ${q(r.entryMonth)}, ${q(r.entryYear)}, ${q(r.exitMonth)}, ${q(r.exitYear)})`).join(',')};\n`;
   if (db.owners.length) sql += `insert into owners(building_id, apt, user_id) values ${db.owners.map((o, i) => `(1, ${o.apt}, ${own[i]})`).join(',')};\n`;
-  sql += `insert into tariffs(building_id, year, month, apt, from_month, amount) values ${db.tariffs.map((t) => `(1, ${t.year}, ${q(t.month)}, ${q(t.apt)}, ${q(t.fromMonth)}, ${q(t.amount)})`).join(',')};\n`;
+  sql += `insert into tariffs(building_id, year, apt, from_month, amount) values ${db.tariffs.filter((t) => !t.month).map((t) => `(1, ${t.year}, ${q(t.apt)}, ${q(t.fromMonth)}, ${q(t.amount)})`).join(',')};\n`;
+  const cols = [...(db.collections || []), ...db.tariffs.filter((t) => t.month).map((t) => ({ y: t.year, m: t.month, amount: t.amount, apts: t.apt ? [t.apt] : null }))];
+  if (cols.length) sql += `insert into collections(building_id, y, m, amount, apts) values ${cols.map((c) => `(1, ${c.y}, ${c.m}, ${c.amount}, ${c.apts ? `'{${c.apts.join(',')}}'` : 'null'})`).join(',')};\n`;
   if (db.payments.length) sql += db.payments.reduce((acc, p, i) => (i % 500 ? acc + `,(1, ${q(p.key)}, ${p.apt}, ${p.y}, ${p.m}, ${p.amount})` : acc + `${i ? ';\n' : ''}insert into payments(building_id, key, apt, y, m, amount) values (1, ${q(p.key)}, ${p.apt}, ${p.y}, ${p.m}, ${p.amount})`), '') + ';\n';
   sql += `insert into meta(building_id, name, value) values (1, 'aliases', ${q(JSON.stringify(db.aliases || {}))}::jsonb);\n`;
   await d.exec(sql);
@@ -145,6 +148,7 @@ if (process.argv.includes('--real')) {
   const dbFile = new URL('../data/db.json', import.meta.url); const bankFile = new URL('../data/bank-sample.xlsx', import.meta.url);
   if (!fs.existsSync(dbFile) || !fs.existsSync(bankFile)) { console.log('--real: data/db.json or data/bank-sample.xlsx is missing'); process.exit(1); }
   const real = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+  Object.assign(real, require('../lib/calc').splitSurcharges(real.tariffs));
   const txs = parseBank(fs.readFileSync(bankFile)).filter((t) => t.amount > 0);
   const r = await compare({ ...real, apartments: real.apartments, owners: real.owners }, txs);
   console.log(`real data: ${r.rows} credits compared`);

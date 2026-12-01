@@ -5,10 +5,11 @@
 //   --replace  first delete this building's rows (other buildings are untouched), then restore
 // Output: supabase/restore.sql  (contains personal data; git-ignored — never commit or share it)
 const fs = require('fs');
+const { splitSurcharges } = require('../lib/calc');
 const path = require('path');
 
-const ORDER = ['users', 'bank_accounts', 'apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot'];
-const IDENTITY = ['users', 'bank_accounts', 'residents', 'resident_people', 'owners', 'tariffs', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'members']; // "generated always" id columns
+const ORDER = ['users', 'bank_accounts', 'apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot'];
+const IDENTITY = ['users', 'bank_accounts', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'members']; // "generated always" id columns
 
 function lit(v) {
   if (v === null || v === undefined) return 'null';
@@ -23,8 +24,15 @@ function buildRestoreSql(backup, { replace = false } = {}) {
   let sql = `-- restore of building ${B} from a vaad backup taken ${backup.exportedAt || '?'} — contains personal data, do not commit\nbegin;\n`;
   if (replace) sql += `delete from public.buildings where id = ${B};\n`;
   sql += `insert into public.buildings (id, name) values (${B}, ${lit(backup.building.name)})` + (replace ? ';\n' : ' on conflict (id) do nothing;\n');
+  // a backup from before special collections: its one-off charges are tariffs with a month
+  let tables = backup.tables;
+  const old = (tables.tariffs || []).filter((t) => t.month);
+  if (old.length) {
+    const moved = splitSurcharges(old).collections.map((c) => ({ building_id: B, ...c }));
+    tables = { ...tables, tariffs: tables.tariffs.filter((t) => !t.month), collections: moved };
+  }
   for (const t of ORDER) {
-    const rows = backup.tables[t] || [];
+    const rows = tables[t] || [];
     if (!rows.length) continue;
     const cols = Object.keys(rows[0]);
     for (const r of rows) if (r.building_id !== undefined && Number(r.building_id) !== B) throw new Error(`row of another building in ${t}`);
@@ -33,7 +41,7 @@ function buildRestoreSql(backup, { replace = false } = {}) {
     const over = IDENTITY.includes(t) && cols.includes('id') ? ' overriding system value' : '';
     for (let i = 0; i < rows.length; i += 200) {
       sql += `insert into public.${t} (${cols.join(', ')})${over} values\n` +
-        rows.slice(i, i + 200).map((r) => `  (${cols.map((c) => lit(r[c])).join(', ')})`).join(',\n') + tail + ';\n';
+        rows.slice(i, i + 200).map((r) => `  (${cols.map((c) => (t === 'collections' && c === 'apts' && r[c] ? `'{${r[c].map(Number).join(',')}}'` : lit(r[c]))).join(', ')})`).join(',\n') + tail + ';\n';
     }
   }
   for (const t of IDENTITY) sql += `select setval(pg_get_serial_sequence('public.${t}', 'id'), greatest((select coalesce(max(id), 1) from public.${t}), 1));\n`;
