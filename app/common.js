@@ -81,7 +81,7 @@ window.Vaad = (function () {
     const email = session.user.email.toLowerCase();
     const c = client();
     const me = await c.from('users').select('id').eq('email', email).maybeSingle();
-    if (me.error) throw new Error(me.error.message);
+    if (me.error) throw new Error(heb(me.error.message));
     const [mem, sup, mgr, mb, blds] = await Promise.all([
       me.data ? c.from('members').select('building_id, role, apt').eq('user_id', me.data.id) : Promise.resolve({ data: [], error: null }),
       c.rpc('is_super'),
@@ -89,7 +89,7 @@ window.Vaad = (function () {
       c.from('manager_buildings').select('building_id').eq('email', email),
       c.from('buildings').select('id, name').order('id'),
     ]);
-    for (const r of [mem, sup, mgr, mb, blds]) if (r.error) throw new Error(r.error.message);
+    for (const r of [mem, sup, mgr, mb, blds]) if (r.error) throw new Error(heb(r.error.message));
     return meFor({ email, isSuper: sup.data === true, isManager: !!mgr.data, managerOf: (mb.data || []).map((x) => x.building_id), rows: mem.data || [], buildings: blds.data || [] });
   }
   // fill a <select> with the person's buildings (stays hidden when there is only one)
@@ -174,7 +174,16 @@ window.Vaad = (function () {
       if (exB) { exB.type = 'button'; exB.className = 'g danger'; exB.textContent = o.extra.label; acts.appendChild(exB); }
       const foot = document.createElement('div'); foot.className = 'fm-foot'; foot.append(err, acts); d.appendChild(foot); bg.appendChild(d); document.body.appendChild(bg);   // save and cancel stay in view while the fields scroll
       const done = (v) => { bg.remove(); document.removeEventListener('keydown', key, true); res(v); };
-      let busy = false;
+      let busy = false; let dirty = false; let asking = null;
+      const leave = () => {   // Escape or a tap outside: ask first when something was changed
+        if (!dirty) return done(null);
+        if (asking) return;
+        asking = document.createElement('div'); asking.className = 'acts fm-leave';
+        const t = document.createElement('span'); t.textContent = 'לסגור בלי לשמור?';
+        const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'g danger'; yes.textContent = 'סגירה'; yes.onclick = () => done(null);
+        const no = document.createElement('button'); no.type = 'button'; no.className = 'g'; no.textContent = 'להמשיך לערוך'; no.onclick = () => { asking.remove(); asking = null; };
+        asking.append(t, no, yes); foot.prepend(asking); no.focus();
+      };
       const save = async () => {
         if (busy) return; busy = true; okB.disabled = true; err.textContent = '';
         try { await o.onSubmit(vals()); done(true); } catch (e) { err.textContent = e.message; busy = false; okB.disabled = false; }
@@ -184,11 +193,13 @@ window.Vaad = (function () {
         try { const r = await o.extra.run(); if (r) return done(r); } catch (e) { err.textContent = e.message; }
         busy = false;
       };
-      const key = (e) => { if (e.key === 'Escape') done(null); else if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && !e.target.dataset.noSubmit) { e.preventDefault(); save(); } };
+      const key = (e) => { if (e.key === 'Escape') leave(); else if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && !e.target.dataset.noSubmit) { e.preventDefault(); save(); } };
       document.addEventListener('keydown', key, true);
-      d.addEventListener('input', sync); d.addEventListener('change', sync);
-      okB.onclick = save; noB.onclick = () => done(null); bg.onclick = (e) => { if (e.target === bg) done(null); };
-      for (const f of customs) els[f.k].get = f.build(els[f.k].box, sync);
+      const changed = () => { dirty = true; sync(); };
+      d.addEventListener('input', changed); d.addEventListener('change', changed);
+      okB.onclick = save; noB.onclick = () => done(null); bg.onclick = (e) => { if (e.target === bg) leave(); };
+      for (const f of customs) els[f.k].get = f.build(els[f.k].box, changed);
+      dirty = false;
       sync();
       const first = o.fields.find((f) => !['note', 'check', 'section', 'fold'].includes(f.type) && !f.fold && !f.noFocus && (!f.show || f.show(vals())));
       (first ? els[first.k].input : okB).focus();
@@ -226,12 +237,12 @@ window.Vaad = (function () {
   }
   const signIn = async (email) => {
     const { error } = await client().auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname.replace(/[^/]*$/, '') + 'index.html' } });
-    if (error) throw error;
+    if (error) throw new Error(heb(error.message));
   };
   // sign in with the code that came in the same email as the link (works on any device, unlike the link)
   const verifyCode = async (email, code) => {
     const { error } = await client().auth.verifyOtp({ email, token: String(code).replace(/\s+/g, ''), type: 'email' });
-    if (error) throw error;
+    if (error) throw new Error(heb(error.message));
   };
   const signOut = async () => { if (!demo) await client().auth.signOut(); location.href = 'index.html' + keep; };
   const go = (page) => { location.href = page + keep; };
@@ -259,7 +270,7 @@ window.Vaad = (function () {
     const out = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from('users').select('*').order('id').range(from, from + 999);
-      if (error) throw error;
+      if (error) throw new Error(heb(error.message));
       out.push(...data);
       if (data.length < 1000) break;
     }
@@ -270,7 +281,7 @@ window.Vaad = (function () {
     const out = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from('bank_accounts').select('*').order('id').range(from, from + 999);
-      if (error) throw error;
+      if (error) throw new Error(heb(error.message));
       out.push(...data);
       if (data.length < 1000) break;
     }
@@ -281,12 +292,54 @@ window.Vaad = (function () {
     const out = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from(table).select('*').eq('building_id', building).order({ apartments: 'apt', meta: 'name', snapshot: 'building_id' }[table] || 'id', { ascending: true }).range(from, from + 999);
-      if (error) throw error;
+      if (error) throw new Error(heb(error.message));
       out.push(...data);
       if (data.length < 1000) break;
     }
     return out;
   }
+
+  // Errors from the database and the sign-in service arrive in English: the ones the app can cause are said in Hebrew,
+  // anything else becomes a general message (the original stays in the browser console).
+  // the database refuses to link a person of a building the caller does not manage (link_guard in schema.sql)
+  const OTHER_BUILDING = 'האדם הזה משויך לבניין אחר. רק מנהל המערכת יכול לשייך אותו גם לבניין הזה.';
+  const DB_TEXT = [
+    [/belongs to another building/, OTHER_BUILDING],
+    [/tied to another building/, 'אי אפשר לערוך אדם שקשור גם לבניין אחר'],
+    [/overlap/, 'התאריכים חופפים לדיירות אחרת בדירה'],
+    [/already an owner/, 'האדם הזה כבר רשום כבעל הדירה'],
+    [/already in this household/, 'האדם הזה כבר רשום בדירה'],
+    [/not in this household/, 'האדם לא רשום בדירה'],
+    [/last person of a tenancy/, 'זה האדם האחרון בדירה. כדי להסיר אותו סיימו את הדיירות.'],
+    [/has payments/, 'לדיירות הזו יש תשלומים'],
+    [/already ended/, 'הרשומה כבר הסתיימה'],
+    [/tenancy has ended/, 'הדיירות כבר הסתיימה'],
+    [/exit before/, 'חודש היציאה קודם לחודש הכניסה'],
+    [/bad (exit|entry|start|end) month|needs a year and a month/, 'חסרים חודש ושנה תקינים'],
+    [/no such apartment/, 'אין דירה כזו בבניין'],
+    [/no tenant record/, 'לדירה אין רשומת דייר'],
+    [/no such (tenancy|owner)|person not found/, 'הרשומה לא נמצאה. רעננו את המסך.'],
+    [/invalid email/, 'כתובת אימייל לא תקינה'],
+    [/last name required/, 'שם משפחה חסר'],
+    [/split over months/, 'החלוקה לחודשים לא מתאימה לסכום'],
+    [/more than the owner owes/, 'הסכום גדול ממה שבעל הדירה חייב'],
+    [/bank account mismatch/, 'קובץ הבנק שייך לחשבון אחר'],
+    [/no bank account/, 'לבניין לא הוגדר חשבון בנק'],
+    [/bank account is already set/, 'חשבון הבנק כבר הוגדר. רק מנהל המערכת יכול לשנות אותו.'],
+    [/duplicate key/, 'כבר קיימת רשומה כזו'],
+    [/foreign key/, 'אי אפשר: יש רשומות אחרות שתלויות ברשומה הזו'],
+    [/row-level security|permission denied|not allowed/, 'אין לך הרשאה'],
+    [/rate limit|security purposes/, 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות.'],
+    [/Failed to fetch|NetworkError|Load failed/, 'אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.'],
+  ];
+  const heb = (m) => {
+    const text = String(m || '');
+    if (/[\u0590-\u05FF]/.test(text) && !/belongs to another building/.test(text)) return text;
+    const hit = DB_TEXT.find(([re]) => re.test(text));
+    if (hit) return hit[1];
+    console.warn('server error:', text);
+    return 'הפעולה לא הצליחה. נסו שוב.';
+  };
 
   /* ---------- stores ---------- */
   const fromCollection = (c) => ({ id: c.id, y: c.y, m: c.m, amount: Number(c.amount), reason: c.reason || '', apts: c.apts || null, payer: c.payer || 'resident' });
@@ -295,9 +348,6 @@ window.Vaad = (function () {
   const fromTariff = (t) => ({ id: t.id, year: t.year, month: t.month, apt: t.apt, fromMonth: t.from_month || null, amount: t.amount === null ? null : Number(t.amount), note: t.note || '' });
   function supabaseStore(B) {
     const c = client();
-    // the database refuses to link a person of a building the caller does not manage (link_guard in schema.sql)
-    const OTHER_BUILDING = 'האדם הזה משויך לבניין אחר. רק מנהל המערכת יכול לשייך אותו גם לבניין הזה.';
-    const heb = (m) => (/belongs to another building/.test(m) ? OTHER_BUILDING : m);
     const ok = ({ error, data }) => { if (error) throw new Error(heb(error.message)); return data; };
     let users = new Map();   // id -> users row, as last read
     let accts = new Map();   // user id -> [{ id, account }]
@@ -368,42 +418,42 @@ window.Vaad = (function () {
       async deletePayment(id) { ok(await c.from('payments').delete().eq('id', id).eq('building_id', B)); },
       async addTenancy(t) {
         const { data, error } = await c.rpc('add_tenancy', { b: B, a: t.apt, p_first: t.first, p_last: t.last, p_phone: t.phone, p_role: t.role, entry_y: t.entryYear, entry_m: t.entryMonth, exit_y: t.exitYear, exit_m: t.exitMonth, p_email: t.email || null, p_uid: t.userId || null });
-        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : heb(error.message));
         return data;
       },
       async addOwner(o) {
         const { data, error } = await c.rpc('add_owner', { b: B, a: o.apt, p_first: o.first, p_last: o.last, p_phone: o.phone, p_email: o.email || null, entry_y: o.entryYear ?? null, entry_m: o.entryMonth ?? null, p_uid: o.userId || null });
-        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף בעלי דירות' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף בעלי דירות' : heb(error.message));
         return data;
       },
       async removeOwner(id) { ok(await c.rpc('remove_owner', { b: B, owner_id: Number(id) })); },
       async endOwner(id, y, m) { ok(await c.rpc('end_owner', { b: B, owner_id: Number(id), exit_y: y, exit_m: m })); },
       async addHouseholdMember(key, p) {
         const { error } = await c.rpc('add_household_member', { b: B, tenancy_key: key, p_first: p.first, p_last: p.last, p_phone: p.phone, p_email: p.email || null, p_uid: p.userId || null });
-        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already in this household/.test(error.message) ? 'האדם הזה כבר רשום בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already in this household/.test(error.message) ? 'האדם הזה כבר רשום בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : heb(error.message));
       },
       async removeHouseholdMember(key, userId) {
         const { error } = await c.rpc('remove_household_member', { b: B, tenancy_key: key, uid: userId });
-        if (error) throw new Error(/last person/.test(error.message) ? 'זה האדם האחרון בדירה. כדי להסיר אותו סיימו את הדיירות.' : error.code === '42501' ? 'אין לך הרשאה' : error.message);
+        if (error) throw new Error(/last person/.test(error.message) ? 'זה האדם האחרון בדירה. כדי להסיר אותו סיימו את הדיירות.' : error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
       },
       async endTenancy(key, y, m) { ok(await c.rpc('end_tenancy', { b: B, tenancy_key: key, exit_y: y, exit_m: m })); },
       async editTenancy(key, t) {
         const { error } = await c.rpc('edit_tenancy', { b: B, tenancy_key: key, a: t.apt, p_role: t.role, entry_y: t.entryYear, entry_m: t.entryMonth, exit_y: t.exitYear, exit_m: t.exitMonth });
-        if (error) throw new Error(/overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : /has payments/.test(error.message) ? 'לדיירות הזו יש תשלומים, אי אפשר להעביר אותה לדירה אחרת' : error.code === '42501' ? 'אין לך הרשאה' : error.message);
+        if (error) throw new Error(/overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : /has payments/.test(error.message) ? 'לדיירות הזו יש תשלומים, אי אפשר להעביר אותה לדירה אחרת' : error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
       },
       async removeTenancy(key) {
         const { error } = await c.rpc('remove_tenancy', { b: B, tenancy_key: key });
-        if (error) throw new Error(/has payments/.test(error.message) ? 'לדיירות הזו יש תשלומים, אי אפשר להסיר אותה' : error.code === '42501' ? 'רק מנהל על יכול להסיר רשומה' : error.message);
+        if (error) throw new Error(/has payments/.test(error.message) ? 'לדיירות הזו יש תשלומים, אי אפשר להסיר אותה' : error.code === '42501' ? 'רק מנהל על יכול להסיר רשומה' : heb(error.message));
       },
       async editOwner(id, o) {
         const { error } = await c.rpc('edit_owner', { b: B, owner_id: Number(id), a: o.apt, entry_y: o.entryYear, entry_m: o.entryMonth, exit_y: o.exitYear, exit_m: o.exitMonth });
-        if (error) throw new Error(/already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה' : error.message);
+        if (error) throw new Error(/already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
       },
       async syncLogin(uid) { ok(await c.rpc('sync_person_login', { b: B, uid })); },
       async editPerson(uid, first, last, phone) {
         if (!uid) throw new Error('אין אדם רשום בדיירות הזו');
         const { error } = await c.rpc('edit_person', { b: B, uid, p_first: first, p_last: last, p_phone: phone });
-        if (error) throw new Error(error.code === '42501' ? 'אי אפשר לערוך אדם שקשור גם לבניין אחר' : error.message);
+        if (error) throw new Error(error.code === '42501' ? 'אי אפשר לערוך אדם שקשור גם לבניין אחר' : heb(error.message));
       },
       async setExpenseComment(id, comment) {
         const { data, error } = await c.from('expenses').update({ comment }).eq('id', id).eq('building_id', B).select('id');
@@ -422,11 +472,11 @@ window.Vaad = (function () {
       async getMyCollections() { return ok(await c.rpc('my_collections', { b: B })).map((r) => ({ y: r.y, m: r.m, apt: r.apt, amount: num(r.amount), reason: r.reason || '' })); },
       async addApartment(a) {
         const { error } = await c.from('apartments').insert({ building_id: B, apt: a.apt, floor: a.floor || null, rooms: a.rooms, sqm: a.sqm });
-        if (error) throw new Error(error.code === '23505' ? `דירה ${a.apt} כבר קיימת בבניין` : error.code === '42501' ? 'אין לך הרשאה להוסיף דירות' : error.message);
+        if (error) throw new Error(error.code === '23505' ? `דירה ${a.apt} כבר קיימת בבניין` : error.code === '42501' ? 'אין לך הרשאה להוסיף דירות' : heb(error.message));
       },
       async updateApartment(a) {
         const { error } = await c.from('apartments').update({ floor: a.floor || null, rooms: a.rooms, sqm: a.sqm }).eq('building_id', B).eq('apt', a.apt);
-        if (error) throw new Error(error.code === '42501' ? 'אין לך הרשאה לשנות דירות' : error.message);
+        if (error) throw new Error(error.code === '42501' ? 'אין לך הרשאה לשנות דירות' : heb(error.message));
       },
       async proposeCredits(list) { return ok(await c.rpc('propose_credits', { b: B, credits: list.map((t) => ({ key: t.key, date: t.date, desc: t.desc, amount: t.amount, apt: t.apt || null })) })); },
       async saveImport(items) { return ok(await c.rpc('save_import', { b: B, items })); },
@@ -474,7 +524,7 @@ window.Vaad = (function () {
       async getBoard() { return ok(await c.rpc('my_snapshot', { b: B })); },
       async getAptPayments(apt, year) {
         const { data, error } = await c.rpc('apt_payments', { b: B, a: apt, yr: year });
-        if (error) throw new Error(error.message);
+        if (error) throw new Error(heb(error.message));
         return data.map((r) => ({ y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on }));
       },
       async getAptTenants() { return ok(await c.rpc('apt_tenants', { b: B })).map(fromTenantRow); },
@@ -486,7 +536,7 @@ window.Vaad = (function () {
         const members = [];
         for (let from = 0; ; from += 1000) {
           const { data, error } = await c.from('members').select('*').order('id').range(from, from + 999);
-          if (error) throw new Error(error.message);
+          if (error) throw new Error(heb(error.message));
           members.push(...data);
           if (data.length < 1000) break;
         }
@@ -496,7 +546,7 @@ window.Vaad = (function () {
         for (const [table, cols] of [['owners', 'user_id'], ['residents', 'user_id, user2_id'], ['resident_people', 'user_id']]) {
           for (let from = 0; ; from += 1000) {
             const { data, error } = await c.from(table).select(cols).order('id').range(from, from + 999);
-            if (error) throw new Error(error.message);
+            if (error) throw new Error(heb(error.message));
             data.forEach((r) => Object.values(r).forEach((id) => { if (id) linked.add(id); }));
             if (data.length < 1000) break;
           }
@@ -514,7 +564,7 @@ window.Vaad = (function () {
       },
       async deletePerson(id) {
         const { error } = await c.rpc('delete_person', { uid: id });
-        if (error) throw new Error(/apartment record/.test(error.message) ? 'אי אפשר למחוק: יש לאדם רשומת דירה' : /has a role/.test(error.message) ? 'אי אפשר למחוק: יש לאדם תפקיד' : error.code === '42501' ? 'אין לך הרשאה' : error.message);
+        if (error) throw new Error(/apartment record/.test(error.message) ? 'אי אפשר למחוק: יש לאדם רשומת דירה' : /has a role/.test(error.message) ? 'אי אפשר למחוק: יש לאדם תפקיד' : error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
         users.delete(id);
       },
       async updateUser(id, patch) {
@@ -523,7 +573,7 @@ window.Vaad = (function () {
         let cur = users.get(id);
         if (Object.keys(row).length) {
           const { data, error } = await c.from('users').update(row).eq('id', id).select();
-          if (error) throw error.code === '23505' ? new Error('כתובת האימייל כבר קיימת') : error;
+          if (error) throw new Error(error.code === '23505' ? 'כתובת האימייל כבר קיימת' : heb(error.message));
           if (!data.length) throw denied();
           cur = data[0]; users.set(cur.id, cur);
         }
@@ -564,7 +614,7 @@ window.Vaad = (function () {
       async buildingCounts(id) { return ok(await c.rpc('building_counts', { b: id })); },
       // read only; counted per building, so no answer is cut at the 1000-row limit
       async buildingStatus(ids) {
-        const count = async (table, id) => { const { count: n, error } = await c.from(table).select('*', { count: 'exact', head: true }).eq('building_id', id); if (error) throw new Error(error.message); return n || 0; };
+        const count = async (table, id) => { const { count: n, error } = await c.from(table).select('*', { count: 'exact', head: true }).eq('building_id', id); if (error) throw new Error(heb(error.message)); return n || 0; };
         return Promise.all(ids.map(async (id) => {
           const [apts, pending, snap] = await Promise.all([count('apartments', id), count('pending_payments', id), c.from('snapshot').select('data').eq('building_id', id).maybeSingle()]);
           return { id, apts, pending, board: (ok(snap) || {}).data || null };

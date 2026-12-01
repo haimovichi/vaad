@@ -136,6 +136,7 @@ details.old summary{cursor:pointer;color:var(--mute);font-size:14px;padding:6px 
 .dlg .fm-err{color:var(--unpaid,#c0392b);min-height:0;margin:0 0 10px;font-size:14px}
 .dlg .fm-err:empty{display:none}
 .dlg-form{overflow-x:hidden}
+.dlg .fm-leave{align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .dlg .fm .f{min-width:0;max-width:100%}
 .dlg .fm .f input,.dlg .fm .f select{box-sizing:border-box}
 .dlg .fm-row{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;flex-basis:100%}

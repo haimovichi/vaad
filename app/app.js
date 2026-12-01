@@ -290,7 +290,7 @@ function addPaymentDialog(key) {
       { k: 'm', label: 'חודש', type: 'select', options: c.cells.map((x) => ({ v: String(x.m), t: MF[x.m - 1] })), value: c.pick ? String(c.pick.m) : undefined, row: 'for' },
       { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, value: c.sugg, row: 'for' },
       { k: 'method', label: 'אמצעי תשלום', type: 'select', options: ['מזומן', 'שיק', 'העברה בנקאית', 'הוראת קבע'].map((t) => ({ v: t, t })), row: 'how' },
-      { k: 'date', label: 'תאריך', type: 'date', value: new Date().toISOString().slice(0, 10), row: 'how' },
+      { k: 'date', label: 'תאריך', type: 'date', value: new Date().toLocaleDateString('en-CA'), row: 'how' },
     ],
     onSubmit: (v) => api('POST', '/api/payment', { key, y: year, m: +v.m, amount: v.amount, method: v.method, date: v.date || null }),
   });
@@ -485,7 +485,7 @@ $('#commit').onclick = async () => {
       items.push({ key: x.key, refKey: x.refKey, ref: x.ref, date: x.date, desc: x.desc, amount: x.amount, expense: true });
     });
     const r = await api('POST', '/api/import/commit', { items });
-    toast(`נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.ignored} הותעלמו`);
+    toast(`נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.ignored} דולגו`);
     await preview(); updatePend();
   } catch (e) { toast(e.message); }
 };
@@ -519,7 +519,7 @@ const pendingYear = () => {
 const pendApt = (it) => { const m = /^הצעה: דירה (\d+)/.exec(it.autoComment || ''); return m ? +m[1] : ''; };
 const pendOf = (r) => DB.pending.find((p) => p.txKey === r.key);
 const refKeyOf = (r) => { const n = parseInt(r.ref, 10); return isNaN(n) ? null : `${r.date.slice(0, 4)}|${n}`; };
-const B_KIND = { payment: 'נרשמה כתשלום', pending: 'ממתינה לאישור', expense: 'נרשמה כהוצאה', ignored: 'הותעלמה', earlier: 'נרשמה קודם (אקסל)', cancelled: 'שיק שהופקד ובוטל', none: 'עוד לא יובאה' };
+const B_KIND = { payment: 'נרשמה כתשלום', pending: 'ממתינה לאישור', expense: 'נרשמה כהוצאה', ignored: 'דולגה', earlier: 'נרשמה קודם (אקסל)', cancelled: 'שיק שהופקד ובוטל', none: 'עוד לא יובאה' };
 async function loadBank() {
   bList = await api('GET', '/api/bank');
   refreshBankInfo().then((i) => { $('#bBal').innerHTML = balLine(i); });
@@ -597,7 +597,7 @@ $('#bankTable').onclick = async (e) => {
     } else if (btn.classList.contains('ign')) {
       if (r.status.kind === 'pending') await api('POST', '/api/pending/ignore', { id: pendOf(r).id });
       else await api('POST', '/api/import/commit', { items: [{ key: r.key, ignore: true }] });
-      toast('השורה הותעלמה');
+      toast('השורה דולגה');
     } else if (btn.classList.contains('lnk')) {
       if (!apt) return toast('בחרו דירה');
       const al = parseAlloc(tr.querySelector('.al').value); if (!al.length) return toast('חסרה חלוקה לחודשים');
@@ -1012,7 +1012,7 @@ function renderPeople() {
   DB.residents.forEach((r) => {
     const gone = r.status === 'עזב'; const period = periodOf(r.entryYear, r.entryMonth, gone ? r.exitYear : 0, r.exitMonth);
     const t = { b: BLD.id, t: `דייר ${r.apt}${gone ? ` (עזב${period ? ', ' + period : ''})` : ''}`, k: gone ? 'old' : 'tenant', apt: r.apt, period };
-    tie(r.userId, t); tie(r.user2Id, t);
+    tie(r.userId, t); tie(r.user2Id, t); (r.others || []).forEach((o) => tie(o.userId, t));
   });
   const access = {};                    // user id -> app-access roles (any building)
   for (const m of PEOPLE.members.filter((x) => x.building_id === BLD.id)) (access[m.user_id] = access[m.user_id] || []).push({ b: m.building_id, t: ROLE[m.role] + (m.apt ? ` ${m.apt}` : ''), k: 'access', id: m.id, role: m.role });

@@ -60,7 +60,7 @@ $('#login').onsubmit=async e=>{e.preventDefault();$('#error').textContent='';
   try{await Vaad.signIn($('#email').value.trim());$('#sentTo').textContent=$('#email').value.trim();show('sent')}catch(err){$('#error').textContent=err.message}};
 $('#sent').onsubmit=async e=>{e.preventDefault();$('#error').textContent='';
   try{await Vaad.verifyCode($('#email').value.trim(),$('#code').value.trim());location.reload()}catch(err){$('#error').textContent='הקוד שגוי או שפג תוקפו. בקשו קוד חדש.'}};
-$('#pickList').onclick=e=>{const b=e.target.dataset.b;if(b){Vaad.choose(b);location.reload()}};
+$('#pickList').onclick=e=>{const b=e.target.closest('[data-b]')?.dataset.b;if(b){Vaad.choose(b);location.reload()}};
 $('#again').onclick=()=>show('login');
 $('#out').onclick=()=>Vaad.signOut();
 </script>
