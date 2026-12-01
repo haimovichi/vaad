@@ -1006,7 +1006,8 @@ $('#dlBackup').onclick = async () => {
     const payload = { app: 'vaad-backup', version: 1, exportedAt: new Date().toISOString(), ...data };
     const blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = `vaad-backup-b${BLD.id}-${new Date().toISOString().slice(0, 10)}.json`;
+    const d = new Date(); const two = (n) => String(n).padStart(2, '0');   // the device's own clock, as in 2026-12-01_14-35
+    a.download = `vaad-backup-b${BLD.id}-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}.json`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
     $('#backupOut').textContent = 'הורד: ' + Object.entries(data.tables).map(([k, v]) => `${k} ${v.length}`).join(' · ');
     try { localStorage.setItem(bkKey(), new Date().toISOString()); } catch (e) { /* storage blocked */ }
