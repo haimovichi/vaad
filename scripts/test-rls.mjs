@@ -32,13 +32,18 @@ export async function loadFixture(db) {
     insert into residents(building_id, key, apt, user_id, status) values
       (1,'8-a',8,t_pid('050-8'),null),(1,'8-old',8,t_pid('050-0'),'עזב'),(1,'9-a',9,t_pid('050-9'),'פעיל'),
       (2,'3-a',3,t_pid('050-3'),'פעיל'),(2,'5-a',5,t_pid('050-5'),'פעיל'),(3,'1-a',1,t_pid('050-1'),'פעיל');
+    -- the records behind the tenant and apartment-owner roles: what someone may see follows these
+    insert into resident_people(building_id, resident_id, user_id)
+      select r.building_id, r.id, t_uid(x.e) from (values (1,'8-a','t8@x.com'),(1,'9-a','t9@x.com'),(2,'3-a','multi@x.com')) x(b,k,e)
+        join residents r on r.building_id = x.b and r.key = x.k;
+    insert into owners(building_id, apt, user_id) values (1,8,t_uid('ao8@x.com')),(2,5,t_uid('multi@x.com'));
     insert into payments(building_id, key, apt, y, m, amount, note) values
       (1,'8-a',8,2026,10,570,'bank: secret 1'),(1,'8-old',8,2026,3,100,'previous tenant'),(1,'9-a',9,2026,10,570,'n9'),
       (2,'3-a',3,2026,10,570,'n3'),(2,'5-a',5,2026,10,570,'n5'),(3,'1-a',1,2026,10,570,'n1');
     insert into snapshot(building_id, data) values
-      (1,'{"title":"B1","grids":{"2026":[{"apt":8,"months":[]},{"apt":9,"months":[]}]}}'),
-      (2,'{"title":"B2","grids":{"2026":[{"apt":3,"months":[]},{"apt":5,"months":[]}]}}'),
-      (3,'{"title":"B3","grids":{"2026":[{"apt":1,"months":[]}]}}');
+      (1,'{"title":"B1","grids":{"2026":[{"apt":8,"months":["paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid"]},{"apt":9,"months":["paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid"]}]}}'),
+      (2,'{"title":"B2","grids":{"2026":[{"apt":3,"months":["paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid"]},{"apt":5,"months":["paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid"]}]}}'),
+      (3,'{"title":"B3","grids":{"2026":[{"apt":1,"months":["paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid","paid"]}]}}');
   `);
 }
 
@@ -102,7 +107,7 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       const m = manage.includes(b);
       await rows(who, email, `read payments B${b}`, `select * from payments where building_id = ${b}`, m ? PAY[b] : (email ? 0 : 0));
       await rows(who, email, `read residents (phones) B${b}`, `select * from residents where building_id = ${b}`, m ? RES[b] : 0);
-      await rows(who, email, `read snapshot table B${b}`, `select * from snapshot where building_id = ${b}`, board.includes(b) ? 1 : 0);
+      await rows(who, email, `read snapshot table B${b}`, `select * from snapshot where building_id = ${b}`, m ? 1 : 0);
       if (m) {
         await rows(who, email, `insert payment B${b}`, `insert into payments(building_id,key,apt,y,m,amount) values (${b},'x',1,2026,11,1)`, 1);
         await rows(who, email, `update payment B${b}`, `update payments set amount = 1 where building_id = ${b}`, PAY[b]);
@@ -146,9 +151,9 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
   await rows('manager12', 'm12@x.com', 'apt_payments B1 apt 8', AP(1, 8), 2);
   await rows('manager12', 'm12@x.com', 'apt_payments B3 (not theirs)', AP(3, 1), 0);
   await rows('manager3', 'm3@x.com', 'apt_payments B3', AP(3, 1), 1);
-  await rows('tenant8', 't8@x.com', 'apt_payments own apt (current tenancy only)', AP(1, 8), 1);
+  await rows('tenant8', 't8@x.com', 'apt_payments own tenancy only', AP(1, 8), 1);
   await rows('tenant8', 't8@x.com', 'apt_payments another apartment', AP(1, 9), 0);
-  await rows('aptOwner8', 'ao8@x.com', 'apt_payments owned apt (current tenancy only)', AP(1, 8), 1);
+  await rows('aptOwner8', 'ao8@x.com', 'apt_payments owned apt (the months owned)', AP(1, 8), 2);
   await rows('aptOwner8', 'ao8@x.com', 'apt_payments not owned apt', AP(1, 9), 0);
   await rows('multi', 'multi@x.com', 'apt_payments as tenant of B2 apt 3', AP(2, 3), 1);
   await rows('multi', 'multi@x.com', 'apt_payments as apt owner of B2 apt 5', AP(2, 5), 1);
@@ -511,6 +516,7 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       insert into residents(building_id, key, apt, entry_year, entry_month) values (1,'20-a',20,2026,1);
       insert into tariffs(building_id, year, month, apt, amount) values (1,2026,null,null,570);
       insert into members(building_id, user_id, role, apt) values (1,t_uid('t8@x.com'),'tenant',20);
+      insert into resident_people(building_id, resident_id, user_id) select 1, id, t_uid('t8@x.com') from residents where key = '20-a';
       insert into payments(building_id, key, apt, y, m, amount) values (1,'20-a',20,2026,1,570);
       insert into pending_payments(building_id, y, m, amount, paid_on, auto_comment, tx_key) values (1,2026,2,1234,'2026-02-03','הצעה: דירה 20 (שם משפחה בלבד)','k1'),(2,2026,2,5,null,null,null);`;
     const run = async (email, sql) => {
@@ -545,6 +551,80 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     report(Array.isArray(feb) && feb.length === 1 && feb[0].yr === 2026 && feb[0].mo === 2, 'committee1', 'a pending credit fills no month: February is still unpaid', '2026-2', Array.isArray(feb) ? `${feb[0].yr}-${feb[0].mo}` : feb);
     const pay = await run('c1@x.com', 'select count(*)::int n from payments where apt = 20');
     report(Array.isArray(pay) && pay[0].n === 1, 'committee1', 'payments still holds only real payments', 1, Array.isArray(pay) ? pay[0].n : pay);
+  }
+
+  // residents see only the months of their own records; a building's staff reach only their own building's people
+  {
+    const run = async (setup, email, fn) => {
+      await db.exec('begin');
+      try {
+        if (setup) await db.exec(setup);
+        await db.exec("select set_config('request.jwt.claims', '" + JSON.stringify({ email }) + "', true)");
+        await db.exec('set local role authenticated');
+        return await fn(async (sql) => (await db.query(sql)).rows);
+      } catch (e) { if (process.env.DBG) console.log('DBG', e.message); return 'ERR: ' + e.message; } finally { await db.exec('rollback'); }
+    };
+    const is = (who, what, expect, got) => report(JSON.stringify(got) === JSON.stringify(expect), who, what, JSON.stringify(expect), JSON.stringify(got));
+    // apartment 30: 'ex' lived there 2025-03 .. 2026-04, a new tenant from 2026-05. apartment 31: a neighbour all along
+    const CODE = { p: 'paid', u: 'unpaid', '-': 'na' };
+    const row = (apt, spec, debt, tag) => JSON.stringify({ apt, months: [...spec].map((c) => CODE[c]), debt, tag });
+    const snap = '{"now":{"y":2026,"m":12},"years":[2024,2025,2026],"grids":{'
+      + '"2024":[' + [row(30, '------------', 0, 'a'), row(31, 'pppppppppppp', 7, 'b')] + '],'
+      + '"2025":[' + [row(30, '--pppppppppp', 40, 'prev'), row(31, 'pppppppppppp', 7, 'b')] + '],'
+      + '"2026":[' + [row(30, 'pppu--------', 40, 'prev'), row(30, '----uuuuuuuu', 99, 'cur'), row(31, 'uuuuuuuuuuuu', 7, 'b')] + ']}}';
+    const setup = "insert into apartments(building_id, apt) values (1,30),(1,31);"
+      + " insert into users(email, last_name) values ('ex@x.com','Ex'),('new@x.com','NewT');"
+      + " insert into residents(building_id, key, apt, user_id, status, entry_year, entry_month, exit_year, exit_month) values"
+      + " (1,'30-ex',30,t_uid('ex@x.com'),'עזב',2025,3,2026,4),(1,'30-new',30,t_uid('new@x.com'),'פעיל',2026,5,null,null);"
+      + " insert into members(building_id, user_id, role, apt) values (1,t_uid('ex@x.com'),'tenant',30),(1,t_uid('new@x.com'),'tenant',30);"
+      + " insert into payments(building_id, key, apt, y, m, amount) values (1,'30-ex',30,2026,3,570),(1,'30-ex',30,2026,9,40),(1,'30-new',30,2026,5,570);"
+      + " update snapshot set data = '" + snap + "' where building_id = 1;";
+    const view = async (q) => {
+      const v = (await q('select public.my_snapshot(1) s'))[0].s;
+      const back = { paid: 'p', unpaid: 'u', na: '-' };
+      return { years: v.years, past: v.viewer.past, grids: Object.fromEntries(Object.entries(v.grids).map(([y, rows]) => [y, rows.map((r) => [r.apt, r.months.map((c) => back[c]).join(''), r.debt ?? null, r.tag ?? null])])) };
+    };
+    const amounts = async (q) => (await q('select amount from public.apt_payments(1, 30, 2026)')).map((r) => +r.amount);
+    is('ex', "former tenant: only months lived there, no others' debt", {
+      years: [2025, 2026], past: true,
+      grids: { 2025: [[30, '--pppppppppp', 40, null], [31, '--pppppppppp', null, null]], 2026: [[30, 'pppu--------', 40, null], [31, 'uuuu--------', null, null]] },
+    }, await run(setup, 'ex@x.com', view));
+    is('new', 'current tenant: nothing from before moving in', {
+      years: [2026], past: false,
+      grids: { 2026: [[30, '----uuuuuuuu', 99, 'cur'], [31, '----uuuuuuuu', 7, 'b']] },
+    }, await run(setup, 'new@x.com', view));
+    is('ex', 'former tenant: own payments, also one after leaving', [570, 40], await run(setup, 'ex@x.com', amounts));
+    is('new', "current tenant: no previous tenant's payments", [570], await run(setup, 'new@x.com', amounts));
+    is('ex', 'former tenant cannot read the snapshot table', 0, await run(setup, 'ex@x.com', async (q) => (await q('select * from snapshot')).length));
+    // an apartment owner of 31 who sold in 2026-04
+    const sold = setup + " insert into users(email, last_name) values ('sold@x.com','Sold');"
+      + " insert into owners(building_id, apt, user_id, entry_year, entry_month, exit_year, exit_month) values (1,31,t_uid('sold@x.com'),2025,1,2026,4);"
+      + " insert into members(building_id, user_id, role, apt) values (1,t_uid('sold@x.com'),'apt_owner',31);";
+    is('sold', 'former owner: that apartment, months owned, no debt', {
+      years: [2025, 2026], past: true,
+      grids: { 2025: [[31, 'pppppppppppp', null, null]], 2026: [[31, 'uuuu--------', null, null]] },
+    }, await run(sold, 'sold@x.com', view));
+    is('sold', 'former owner sees no current tenant', 0, await run(sold, 'sold@x.com', async (q) => (await q('select * from public.apt_tenants(1)')).length));
+
+    // committee of building 1 and a person of building 3
+    const other = "(select t_pid('050-1'))";
+    for (const [what, sql] of [
+      ['a role', "insert into members(building_id,user_id,role,apt) values (1," + other + ",'tenant',9)"],
+      ['a tenancy', "insert into residents(building_id,key,apt,user_id) values (1,'z',9," + other + ")"],
+      ['a second person', "update residents set user2_id = " + other + " where building_id = 1 and key = '9-a'"],
+      ['a household member', "insert into resident_people(building_id,resident_id,user_id) select 1, id, " + other + " from residents where building_id = 1 and key = '9-a'"],
+      ['an ownership', "insert into owners(building_id,apt,user_id) values (1,9," + other + ")"],
+      ['a tenancy by email', "select public.add_tenancy(1, 9, 'x', 'y', null, 'שוכר', 2000, 1, 2000, 2, 'c2@x.com')"],
+      ['an ownership by email', "select public.add_owner(1, 9, 'x', 'y', null, 'c2@x.com')"],
+      ['a household member by email', "select public.add_household_member(1, '9-a', 'x', 'y', null, 'c2@x.com')"],
+    ]) {
+      const got = String(await run('', 'c1@x.com', (q) => q(sql)));
+      report(got.includes('belongs to another building'), 'committee1', 'another building\'s person: ' + what, 'refused', got.includes('belongs to another building') ? 'refused' : got);
+    }
+    const linked = async (email, b, who) => { const r = await run('', email, (q) => q("insert into members(building_id,user_id,role,apt) values (" + b + "," + who + ",'tenant',9) returning 1")); return Array.isArray(r) ? r.length : r; };
+    is('committee1', 'links a person who belongs to no building', 1, await linked('c1@x.com', 1, "t_uid('n@x.com')"));
+    is('manager12', 'links a person between buildings they manage', 1, await linked('m12@x.com', 1, "t_pid('050-3')"));
+    is('super', 'connects a person to a second building', 1, await linked('super@x.com', 1, other));
   }
 
   // save_pending_credits: unsure credits are stored without an apartment, with a suggestion
@@ -1144,7 +1224,7 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       const access = (await q("select count(*)::int n from members where apt = 41 and role = 'apt_owner'")).rows[0].n;
       return { row, access };
     });
-    report(sold !== 'ERR' && sold.row.exit_year === 2026 && sold.row.exit_month === 8 && sold.access === 0, 'committee1', 'end_owner sets the end month, keeps the record and removes the owner access', '8/2026, access 0', sold === 'ERR' ? sold : JSON.stringify(sold));
+    report(sold !== 'ERR' && sold.row.exit_year === 2026 && sold.row.exit_month === 8 && sold.access === 1, 'committee1', 'end_owner sets the end month, keeps the record and the (period) access', '8/2026, access 1', sold === 'ERR' ? sold : JSON.stringify(sold));
     const twiceEnd = await as('c1@x.com', async (q) => { const id = await addD(q, 40, 'רן', 'בעלים', '050-40', null, 2020, 1); await q('select public.end_owner(1, $1, 2026, 1)', [id]); await q('select public.end_owner(1, $1, 2026, 2)', [id]); });
     report(twiceEnd === 'ERR', 'committee1', 'an ended ownership cannot be ended again', 'ERR', twiceEnd === 'ERR' ? twiceEnd : 'ok');
     const early = await as('c1@x.com', async (q) => { const id = await addD(q, 40, 'רן', 'בעלים', '050-40', null, 2026, 6); await q('select public.end_owner(1, $1, 2026, 5)', [id]); });
@@ -1174,7 +1254,7 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       const moved = { apt: (await q('select apt, exit_year from owners where id = $1', [id])).rows[0], on40: (await q("select count(*)::int n from members where apt = 40 and role = 'apt_owner'")).rows[0].n, on41: (await q("select count(*)::int n from members where apt = 41 and role = 'apt_owner'")).rows[0].n };
       return { ended, moved };
     });
-    report(oEdit !== 'ERR' && oEdit.ended.row.entry_year === 2021 && oEdit.ended.row.exit_month === 9 && oEdit.ended.access === 0 && oEdit.moved.apt.apt === 40 && oEdit.moved.apt.exit_year === null && oEdit.moved.on40 === 1 && oEdit.moved.on41 === 0, 'committee1', 'edit_owner changes dates, an end removes the access, a reopened ownership moved to another apartment gives it there', 'dated, access 0, then 40 only', oEdit === 'ERR' ? oEdit : JSON.stringify(oEdit));
+    report(oEdit !== 'ERR' && oEdit.ended.row.entry_year === 2021 && oEdit.ended.row.exit_month === 9 && oEdit.ended.access === 1 && oEdit.moved.apt.apt === 40 && oEdit.moved.apt.exit_year === null && oEdit.moved.on40 === 1 && oEdit.moved.on41 === 0, 'committee1', 'edit_owner changes dates, an end keeps the access, a reopened ownership moved to another apartment moves it there', 'dated, access 1, then 40 only', oEdit === 'ERR' ? oEdit : JSON.stringify(oEdit));
     for (const [what, args] of [['an end before the start', [2026, 6, 2026, 5]], ['a start with no month', [2026, null]], ['an end with no month', [2026, 1, 2026, null]], ['a month out of range', [2026, 13]]]) {
       const r = await as('c1@x.com', async (q) => { const id = await addD(q, 40, 'רן', 'בעלים', '050-40', null, 2020, 1); await eo(q, id, 40, ...args); });
       report(r === 'ERR', 'committee1', `edit_owner refuses ${what}`, 'ERR', r === 'ERR' ? r : 'ok');

@@ -281,8 +281,31 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- ---------- narrow data functions for tenants and apartment owners ----------
+-- The months the caller may see in building b, from the apartment records (not from the role alone): each tenancy they are
+-- part of and each ownership they hold or held, while they have that role for that apartment. f / t are month indexes
+-- (year*12 + month-1). Someone who moved out or sold keeps these months and nothing after them. Internal helper.
+create or replace function public.my_periods(b bigint) returns table (kind text, apt int, key text, f int, t int)
+language sql stable security definer set search_path = public as $$
+  select 'tenant', r.apt, r.key,
+         case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end,
+         case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end
+    from public.residents r
+   where r.building_id = b
+     and (public.my_uid() in (r.user_id, r.user2_id)
+          or exists (select 1 from public.resident_people rp where rp.resident_id = r.id and rp.user_id = public.my_uid()))
+     and exists (select 1 from public.members m where m.building_id = b and m.user_id = public.my_uid() and m.role = 'tenant' and m.apt = r.apt)
+  union all
+  select 'apt_owner', o.apt, null,
+         case when coalesce(o.entry_year, 0) <> 0 then o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end,
+         case when coalesce(o.exit_year, 0) <> 0 then o.exit_year * 12 + coalesce(nullif(o.exit_month, 0), 12) - 1 else 2147483647 end
+    from public.owners o
+   where o.building_id = b and o.user_id = public.my_uid()
+     and exists (select 1 from public.members m where m.building_id = b and m.user_id = public.my_uid() and m.role = 'apt_owner' and m.apt = o.apt)
+$$;
+
 -- own-apartment payments: month, amount, method, date only (never notes, bank descriptions, references).
--- tenant / apartment owner: only an apartment linked to them, and only the current tenancy. Managers: any apartment.
+-- tenant: the payments of their own tenancy (also ones paid after they left). apartment owner: the apartment's payments of
+-- the months they owned it. Managers: any apartment.
 create or replace function public.apt_payments(b bigint, a int, yr int)
 returns table (y int, m int, amount numeric, method text, paid_on date)
 language sql stable security definer set search_path = public as $$
@@ -291,33 +314,61 @@ language sql stable security definer set search_path = public as $$
   where p.building_id = b and p.apt = a and p.y = yr
     and (
       public.can_manage(b)
-      or (
-        exists (select 1 from public.members mm
-                where mm.building_id = b and mm.apt = a and mm.user_id = public.my_uid()
-                  and mm.role in ('tenant', 'apt_owner'))
-        and exists (select 1 from public.residents r
-                    where r.building_id = b and r.key = p.key and coalesce(r.status, '') <> 'עזב')
-      )
+      or exists (select 1 from public.my_periods(b) mp
+                  where mp.apt = a
+                    and ((mp.kind = 'tenant' and mp.key = p.key)
+                         or (mp.kind = 'apt_owner' and p.y * 12 + p.m - 1 between mp.f and mp.t)))
     )
   order by p.m, p.paid_on
 $$;
 
--- the board a person may see: the whole snapshot for tenants and managers; for an apartment owner who is
--- not also a tenant, only the rows of the apartments they own
+-- The board a person may see. Managers: the whole snapshot. Everyone else sees only the months of their own periods (a tenant:
+-- every apartment in those months; an apartment owner: the apartments they owned); other months read 'na', and rows and years
+-- with nothing left are dropped. Debt amounts (which are as of today) stay for a current tenant, for an apartment the person
+-- owns now, and for their own tenancy. viewer: past = no period includes today; ownedNow = apartments they own today.
 create or replace function public.my_snapshot(b bigint) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare s jsonb; apts int[];
+declare
+  s jsonb; grids jsonb := '{}'; years jsonb := '[]'; rows_out jsonb; months jsonb; yr record; r jsonb;
+  today int := extract(year from current_date)::int * 12 + extract(month from current_date)::int - 1;
+  per jsonb; a int; idx int; i int; seen boolean; mine boolean; tenant_now boolean; owned_now int[]; past boolean;
 begin
   select data into s from public.snapshot where building_id = b;
   if s is null then return null; end if;
-  if public.can_see_board(b) then return s; end if;
-  select array_agg(distinct apt) into apts from public.members
-   where building_id = b and user_id = public.my_uid() and role = 'apt_owner';
-  if apts is null then return null; end if;
-  return jsonb_set(s, '{grids}', coalesce((
-    select jsonb_object_agg(y.key, (
-      select coalesce(jsonb_agg(r), '[]'::jsonb) from jsonb_array_elements(y.value) r where (r ->> 'apt')::int = any(apts)))
-    from jsonb_each(s -> 'grids') y), '{}'::jsonb));
+  if public.can_manage(b) then return s; end if;
+  select jsonb_agg(to_jsonb(p)) into per from public.my_periods(b) p;   -- read once: the loop below asks about every month
+  if per is null then return null; end if;
+  tenant_now := exists (select 1 from jsonb_to_recordset(per) p(kind text, apt int, f int, t int) where p.kind = 'tenant' and today between p.f and p.t);
+  select coalesce(array_agg(distinct p.apt), '{}') into owned_now from jsonb_to_recordset(per) p(kind text, apt int, f int, t int) where p.kind = 'apt_owner' and today between p.f and p.t;
+  past := not tenant_now and cardinality(owned_now) = 0;
+  for yr in select e.key, e.value from jsonb_each(s -> 'grids') e order by e.key loop
+    rows_out := '[]';
+    for r in select x from jsonb_array_elements(yr.value) x loop
+      a := (r ->> 'apt')::int; months := '[]'; seen := false; mine := false;
+      for i in 0 .. jsonb_array_length(r -> 'months') - 1 loop
+        idx := yr.key::int * 12 + i;
+        if (r -> 'months' ->> i) <> 'na'
+           and exists (select 1 from jsonb_to_recordset(per) p(kind text, apt int, f int, t int) where idx between p.f and p.t and (p.kind = 'tenant' or p.apt = a)) then
+          months := months || (r -> 'months' -> i);
+          seen := true;
+          if exists (select 1 from jsonb_to_recordset(per) p(kind text, apt int, f int, t int) where p.kind = 'tenant' and p.apt = a and idx between p.f and p.t) then mine := true; end if;
+        else
+          months := months || '"na"'::jsonb;
+        end if;
+      end loop;
+      continue when not seen;
+      r := jsonb_set(r, '{months}', months);
+      if not (tenant_now or mine or a = any(owned_now)) then r := r - 'debt'; end if;
+      if not (tenant_now or a = any(owned_now)) then r := r - 'tag'; end if;
+      rows_out := rows_out || jsonb_build_array(r);
+    end loop;
+    if jsonb_array_length(rows_out) > 0 then
+      grids := grids || jsonb_build_object(yr.key, rows_out);
+      years := years || to_jsonb(yr.key::int);
+    end if;
+  end loop;
+  return s || jsonb_build_object('grids', grids, 'years', years,
+                                 'viewer', jsonb_build_object('past', past, 'ownedNow', to_jsonb(owned_now)));
 end $$;
 
 -- current tenants (names, phones) of the apartments the caller owns
@@ -332,6 +383,8 @@ language sql stable security definer set search_path = public as $$
   left join public.users u1 on u1.id = r.user_id
   left join public.users u2 on u2.id = r.user2_id
   where r.building_id = b and coalesce(r.status, '') <> 'עזב'
+    and exists (select 1 from public.my_periods(b) mp where mp.kind = 'apt_owner' and mp.apt = r.apt
+                 and extract(year from current_date)::int * 12 + extract(month from current_date)::int - 1 between mp.f and mp.t)
     and exists (select 1 from public.members mm
                 where mm.building_id = b and mm.user_id = public.my_uid() and mm.role = 'apt_owner' and mm.apt = r.apt)
   order by r.apt
@@ -1029,11 +1082,12 @@ begin
   select * into o from public.owners x where x.id = owner_id and x.building_id = b;
   if not found then raise exception 'no such owner'; end if;
   delete from public.owners where id = o.id;
-  delete from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt;
+  delete from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt
+     and not exists (select 1 from public.owners x where x.building_id = b and x.apt = o.apt and x.user_id = o.user_id);
 end $$;
 
--- The ownership ended (the apartment was sold): set its exit month. The person's apartment-owner access to that apartment goes
--- with it; the record stays as history. The committee (and managers) of the building only.
+-- The ownership ended (the apartment was sold): set its exit month. The person keeps their access, limited to the months they
+-- owned the apartment (my_periods); the record stays as history. The committee (and managers) of the building only.
 create or replace function public.end_owner(b bigint, owner_id bigint, exit_y int, exit_m int) returns void
 language plpgsql security definer set search_path = public as $$
 declare o record;
@@ -1045,7 +1099,6 @@ begin
   if exit_y is null or exit_y not between 2000 and 2100 or exit_m is null or exit_m not between 1 and 12 then raise exception 'bad exit month'; end if;
   if o.entry_year is not null and exit_y * 12 + exit_m < o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) then raise exception 'exit before start'; end if;
   update public.owners set exit_year = exit_y, exit_month = exit_m where id = o.id;
-  delete from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt;
 end $$;
 
 -- ---------- correcting a tenancy or an ownership ----------
@@ -1107,11 +1160,11 @@ begin
 end $$;
 
 -- Change an ownership in place (a correction): the apartment, start month and end month (empty end = still the owner). The owner's access
--- to the apartment follows: it moves with the apartment and goes when the ownership has an end. The committee (and managers) only.
+-- moves with the apartment; with an end it is limited to the months owned (my_periods). The committee (and managers) only.
 create or replace function public.edit_owner(b bigint, owner_id bigint, a int, entry_y int default null, entry_m int default null,
                                              exit_y int default null, exit_m int default null) returns void
 language plpgsql security definer set search_path = public as $$
-declare o record;
+declare o record; had boolean;
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   select * into o from public.owners x where x.id = owner_id and x.building_id = b;
@@ -1124,8 +1177,10 @@ begin
   if entry_y is not null and exit_y is not null and exit_y * 12 + exit_m < entry_y * 12 + entry_m then raise exception 'exit before start'; end if;
   if exit_y is null and exists (select 1 from public.owners x where x.building_id = b and x.apt = a and x.user_id = o.user_id and x.exit_year is null and x.id <> o.id) then raise exception 'already an owner of this apartment'; end if;
   update public.owners set apt = a, entry_year = entry_y, entry_month = entry_m, exit_year = exit_y, exit_month = exit_m where id = o.id;
-  delete from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt;
-  if exit_y is null then
+  had := exists (select 1 from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt);
+  delete from public.members m where m.building_id = b and m.user_id = o.user_id and m.role = 'apt_owner' and m.apt = o.apt
+     and (a = o.apt or not exists (select 1 from public.owners x where x.building_id = b and x.apt = o.apt and x.user_id = o.user_id));
+  if exit_y is null or had then
     insert into public.members (building_id, user_id, role, apt)
       select b, o.user_id, 'apt_owner', a where exists (select 1 from public.users u where u.id = o.user_id and u.email is not null) on conflict do nothing;
   end if;
@@ -1150,6 +1205,43 @@ begin
   delete from public.users where id = uid;
 end $$;
 
+-- ---------- a building's staff reach only their own building's people ----------
+-- Whoever links a person to building b (a role, a tenancy, a household, an ownership), by any route, may not take someone who
+-- belongs to a building they do not manage, unless that person is already tied to b. Only the super user connects a person to
+-- a second building. Statements without a login (the SQL editor, restore) are not checked.
+create or replace function public.link_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare j jsonb := to_jsonb(new); b bigint := new.building_id; u bigint;
+begin
+  if public.me() = '' or public.is_super() then return new; end if;
+  foreach u in array array[(j ->> 'user_id')::bigint, (j ->> 'user2_id')::bigint] loop
+    continue when u is null;
+    continue when exists (select 1 from public.residents r where r.building_id = b and u in (r.user_id, r.user2_id))
+               or exists (select 1 from public.resident_people rp where rp.building_id = b and rp.user_id = u)
+               or exists (select 1 from public.owners o where o.building_id = b and o.user_id = u)
+               or exists (select 1 from public.members m where m.building_id = b and m.user_id = u);
+    if exists (
+      select 1 from (
+        select r.building_id x from public.residents r where u in (r.user_id, r.user2_id)
+        union all select rp.building_id from public.resident_people rp where rp.user_id = u
+        union all select o.building_id from public.owners o where o.user_id = u
+        union all select m.building_id from public.members m where m.user_id = u
+        union all select mb.building_id from public.manager_buildings mb join public.users p on p.email = mb.email where p.id = u
+      ) ties where not public.can_manage(ties.x))
+    then raise exception 'the person belongs to another building' using errcode = '42501'; end if;
+  end loop;
+  return new;
+end $$;
+revoke all on function public.link_guard() from public, anon, authenticated;
+do $$
+declare t text;
+begin
+  foreach t in array array['members','residents','resident_people','owners'] loop
+    execute format('drop trigger if exists link_guard on public.%I', t);
+    execute format('create trigger link_guard before insert or update on public.%I for each row execute function public.link_guard()', t);
+  end loop;
+end $$;
+
 -- every function is callable only by logged-in users
 do $$
 declare f record;
@@ -1163,6 +1255,7 @@ begin
   end loop;
 end $$;
 revoke all on function public.tariff_due(bigint, int, int, int) from public, anon, authenticated;   -- internal helpers
+revoke all on function public.my_periods(bigint) from public, anon, authenticated;
 revoke all on function public.tenancy_at(bigint, int, int) from public, anon, authenticated;
 revoke all on function public.person_for(bigint, text, text, text) from public, anon, authenticated;
 revoke all on function public.person_with_login(bigint, text, text, text, text) from public, anon, authenticated;
@@ -1277,8 +1370,9 @@ drop policy if exists hide_super on public.members;
 create policy hide_super on public.members as restrictive for select to authenticated
   using (public.is_super() or user_id = public.my_uid() or not public.user_is_super(user_id));
 
--- snapshot: whoever may see the board reads it (apartment owners use my_snapshot()); whoever manages the building writes it
-create policy board_read   on public.snapshot for select to authenticated using (public.can_see_board(building_id));
+-- snapshot: only whoever manages the building reads and writes the table; tenants and apartment owners get their part
+-- of it from my_snapshot()
+create policy board_read   on public.snapshot for select to authenticated using (public.can_manage(building_id));
 create policy manage_write on public.snapshot for all    to authenticated using (public.can_manage(building_id)) with check (public.can_manage(building_id));
 grant select, insert, update, delete on public.snapshot to authenticated;
 

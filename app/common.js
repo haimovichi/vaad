@@ -291,7 +291,10 @@ window.Vaad = (function () {
   /* ---------- stores ---------- */
   function supabaseStore(B) {
     const c = client();
-    const ok = ({ error, data }) => { if (error) throw new Error(error.message); return data; };
+    // the database refuses to link a person of a building the caller does not manage (link_guard in schema.sql)
+    const OTHER_BUILDING = 'האדם הזה משויך לבניין אחר. רק מנהל המערכת יכול לשייך אותו גם לבניין הזה.';
+    const heb = (m) => (/belongs to another building/.test(m) ? OTHER_BUILDING : m);
+    const ok = ({ error, data }) => { if (error) throw new Error(heb(error.message)); return data; };
     let users = new Map();   // id -> users row, as last read
     let accts = new Map();   // user id -> [{ id, account }]
     const refreshUsers = async () => {
@@ -359,19 +362,19 @@ window.Vaad = (function () {
       async deletePayment(id) { ok(await c.from('payments').delete().eq('id', id).eq('building_id', B)); },
       async addTenancy(t) {
         const { data, error } = await c.rpc('add_tenancy', { b: B, a: t.apt, p_first: t.first, p_last: t.last, p_phone: t.phone, p_role: t.role, entry_y: t.entryYear, entry_m: t.entryMonth, exit_y: t.exitYear, exit_m: t.exitMonth, p_email: t.email || null, p_uid: t.userId || null });
-        if (error) throw new Error(/overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /overlap/.test(error.message) ? 'התאריכים חופפים לדיירות אחרת בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
         return data;
       },
       async addOwner(o) {
         const { data, error } = await c.rpc('add_owner', { b: B, a: o.apt, p_first: o.first, p_last: o.last, p_phone: o.phone, p_email: o.email || null, entry_y: o.entryYear ?? null, entry_m: o.entryMonth ?? null, p_uid: o.userId || null });
-        if (error) throw new Error(/already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף בעלי דירות' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף בעלי דירות' : error.message);
         return data;
       },
       async removeOwner(id) { ok(await c.rpc('remove_owner', { b: B, owner_id: Number(id) })); },
       async endOwner(id, y, m) { ok(await c.rpc('end_owner', { b: B, owner_id: Number(id), exit_y: y, exit_m: m })); },
       async addHouseholdMember(key, p) {
         const { error } = await c.rpc('add_household_member', { b: B, tenancy_key: key, p_first: p.first, p_last: p.last, p_phone: p.phone, p_email: p.email || null, p_uid: p.userId || null });
-        if (error) throw new Error(/already in this household/.test(error.message) ? 'האדם הזה כבר רשום בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
+        if (error) throw new Error(heb(error.message) === OTHER_BUILDING ? OTHER_BUILDING : /already in this household/.test(error.message) ? 'האדם הזה כבר רשום בדירה' : error.code === '42501' ? 'אין לך הרשאה להוסיף דיירים' : error.message);
       },
       async removeHouseholdMember(key, userId) {
         const { error } = await c.rpc('remove_household_member', { b: B, tenancy_key: key, uid: userId });

@@ -86,7 +86,7 @@ async function v2Db() {
     insert into super_users(email) values ('boss@x.com');
     insert into managers(email) values ('mgr@x.com');
     insert into members(building_id, email, role, apt, name) values
-      (1,'me@x.com','committee',null,'Oren Haim'),(1,'me@x.com','apt_owner',18,'Oren Haim'),(1,'ten@x.com','tenant',8,null);
+      (1,'me@x.com','committee',null,'Demo Admin'),(1,'me@x.com','apt_owner',18,'Demo Admin'),(1,'ten@x.com','tenant',8,null);
     insert into residents(building_id, key, apt, first_name, last_name, first2, last2, phone1, phone2, role, status, account) values
       (1,'8-a',8,'Yoav','Alon','Noa','Alon','050-1','050-2','tenant','עזב','10000001'),
       (1,'8-b',8,'Tal','Barak',null,null,'050-3',null,'tenant','פעיל',null),
@@ -104,7 +104,7 @@ const un = async (sql) => (await v.query(sql)).rows;
 const people = (await un("select email, first_name, last_name, phone, (select string_agg(account, ',') from bank_accounts b where b.user_id = users.id) bank_account from users order by id")).map((r) => `${r.email ?? '-'}:${r.first_name ?? '-'}:${r.last_name ?? '-'}:${r.phone ?? '-'}:${r.bank_account ?? '-'}`);
 check('users: logins first (split names), then each tenant, a second person or phone, and each owner',
   JSON.stringify([...people].sort()) === JSON.stringify([
-    'me@x.com:Oren:Haim:-:-', 'ten@x.com:-:-:-:-', 'boss@x.com:-:-:-:-', 'mgr@x.com:-:-:-:-',
+    'me@x.com:Demo:Admin:-:-', 'ten@x.com:-:-:-:-', 'boss@x.com:-:-:-:-', 'mgr@x.com:-:-:-:-',
     '-:Yoav:Alon:050-1:10000001', '-:Noa:Alon:050-2:-', '-:Tal:Barak:050-3:-', '-:Lone:Phone:050-4:-', '-:-:-:050-5:-', '-:Avi:Hill:054-1:999'].sort()), `(${people.join(' | ')})`);
 const links = (await un("select r.key, u1.first_name f1, u2.first_name f2, u2.phone p2 from residents r left join users u1 on u1.id = r.user_id left join users u2 on u2.id = r.user2_id order by r.id")).map((r) => `${r.key}:${r.f1 ?? '-'}:${r.f2 ?? '-'}:${r.p2 ?? '-'}`);
 check('residents point at their person and second person; an empty tenancy points at nobody',
