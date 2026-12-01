@@ -32,6 +32,8 @@ if (ME.viewAs && ME.viewAs.role === 'apt_owner' && SNAP && SNAP.grids) {
 }
 if (!STAFF && !SNAP) { document.body.innerHTML = '<div class="wrap">עדיין לא פורסם מידע. נסו שוב מאוחר יותר.</div>'; return; }
 const api = (m, u, b) => SVC.call(m, u, b);
+// bring the residents' board up to this month; the screens here read the live data, so nothing waits for it
+if (STAFF) api('POST', '/api/snapshot/renew').catch((e) => console.warn('board not renewed:', e.message));
 
 /* ---------- header ---------- */
 document.body.classList.toggle('staff', STAFF);
@@ -48,7 +50,9 @@ document.addEventListener('click', (e) => {
 $('#banner').innerHTML = ic('pin') + esc(BLD.name);
 $('#banner').href = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(BLD.name);
 document.title = BLD.name;
-$('#updated').textContent = STAFF ? '' : 'עודכן ' + SNAP.updated.split('-').reverse().join('/');
+// a resident whose board is from an earlier month is told which month it is true for
+const behind = !STAFF && SNAP.now && calc.mi(SNAP.now.y, SNAP.now.m) < calc.nowMi() && !(SNAP.viewer && SNAP.viewer.past);
+$('#updated').textContent = STAFF ? '' : (behind ? `הנתונים נכונים ל${MF[SNAP.now.m - 1]} ${SNAP.now.y} · ` : '') + 'עודכן ' + SNAP.updated.split('-').reverse().join('/');
 
 /* ---------- menu and routing: one flat list of screens, ← בית on every screen but home ---------- */
 const SCREENS = [
