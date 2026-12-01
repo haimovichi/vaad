@@ -835,7 +835,8 @@ $('#sec-tariffs').addEventListener('click', async (e) => {
 
 /* ================= HISTORY OF MONEY CHANGES (written by the database, read only) ================= */
 let HIST = [];
-const H_WHAT = { payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1] };
+const H_WHAT = { payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
+const H_PEOPLE = ['residents', 'owners', 'resident_people'];   // the rest are money
 const H_VERB = { insert: ['נוסף', 'נוספה'], update: ['שונה', 'שונתה'], delete: ['נמחק', 'נמחקה'] };
 const H_FIELD = { amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
 const money = (n) => Number(n).toLocaleString('he-IL', { maximumFractionDigits: 2 });
@@ -847,7 +848,26 @@ function histValue(k, v) {
   if (Array.isArray(v)) return LTR(calc.ranges(v));
   return String(v);
 }
+// what a tenancy or an ownership row says, in words, to show what changed
+function peopleFields(what, r) {
+  const at = (y, m) => (y ? (m ? `${MF[m - 1]} ${y}` : String(y)) : '—');
+  return {
+    'דירה': r.apt, 'אנשים': r.names || '—',
+    ...(what === 'residents' ? { 'סוג': r.role === 'בעלים' ? 'בעלים גר בדירה' : 'שוכר' } : {}),
+    'כניסה': at(r.entry_year, r.entry_month), 'יציאה': at(r.exit_year, r.exit_month),
+  };
+}
+function peopleText(h) {
+  const r = h.after || h.before || {}; const who = r.names || 'ללא שם';
+  if (h.what === 'resident_people') return `${h.action === 'insert' ? 'נוסף' : 'הוסר'} אדם ${h.action === 'insert' ? 'לדירה' : 'מהדירה'} ${h.apt}: ${who}`;
+  const [name] = H_WHAT[h.what]; const verb = H_VERB[h.action][1];
+  const f = peopleFields(h.what, r); const period = r.entry_year ? `, מ${f['כניסה']}${r.exit_year ? ` עד ${f['יציאה']}` : ''}` : r.exit_year ? `, עד ${f['יציאה']}` : '';
+  const kind = h.what === 'residents' ? `, ${f['סוג']}` : '';
+  const changed = h.action === 'update' ? (() => { const a = peopleFields(h.what, h.before || {}); return Object.keys(f).filter((k) => String(a[k]) !== String(f[k])).map((k) => `${k}: ${a[k]} ← ${f[k]}`); })() : [];
+  return `${verb} ${name}: דירה ${r.apt}, ${who}${h.action === 'update' ? '' : kind + period}${changed.length ? ` (${changed.join(', ')})` : ''}`;
+}
 function histText(h) {
+  if (H_PEOPLE.includes(h.what)) return peopleText(h);
   const [name, f] = H_WHAT[h.what] || [h.what, 0]; const r = h.after || h.before || {};
   const month = (y, m) => (m ? `${MF[m - 1]} ${y}` : String(y || ''));
   const about = h.what === 'tariffs'
@@ -859,8 +879,9 @@ function histText(h) {
   return `${H_VERB[h.action][f]} ${name}: ${about}${changed.length ? ` (${changed.join(', ')})` : ''}`;
 }
 function renderHistory() {
-  const apt = +$('#hApt').value; const only = $('#hOnly').checked;
-  const rows = HIST.filter((h) => (!apt || h.apt === apt || ((h.after || h.before || {}).apts || []).includes(apt)) && (!only || h.action !== 'insert'));
+  const apt = +$('#hApt').value; const only = $('#hOnly').checked; const kind = $('#hKind').value;
+  const rows = HIST.filter((h) => (!apt || h.apt === apt || ((h.after || h.before || {}).apts || []).includes(apt)) && (!only || h.action !== 'insert')
+    && (!kind || (kind === 'people') === H_PEOPLE.includes(h.what)));
   $('#hTable').innerHTML = '<tr><th>מתי</th><th class="l">מה קרה</th><th class="l">מי</th></tr>' +
     (rows.length ? rows.map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="l">${h.action === 'delete' ? `<b class="bad">${esc(histText(h))}</b>` : esc(histText(h))}</td><td class="l">${h.who ? `<bdi>${esc(h.who)}</bdi>` : '<span class="mute">ישירות במסד הנתונים</span>'}</td></tr>`).join('')
       : `<tr><td colspan="3" class="empty">${HIST.length ? 'אין שורות שמתאימות לסינון.' : 'עוד לא נרשמו שינויים.'}</td></tr>`) +
@@ -873,7 +894,7 @@ async function loadHistory() {
   $('#hApt').value = keep;
   renderHistory();
 }
-$('#hApt').onchange = renderHistory; $('#hOnly').onchange = renderHistory;
+$('#hApt').onchange = renderHistory; $('#hOnly').onchange = renderHistory; $('#hKind').onchange = renderHistory;
 
 /* ================= WAITING PAYMENTS: the counter on the home screen (they are approved on the bank movements screen) ================= */
 function updatePend() {

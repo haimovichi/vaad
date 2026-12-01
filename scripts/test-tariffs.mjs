@@ -47,11 +47,11 @@ const upgrade = async (commit, rows) => {
 };
 const ONE_OFF = "insert into tariffs(building_id, year, month, apt, amount, note) values (1, 2022, 6, null, 925, 'cameras'), (1, 2026, 1, null, 130, null), (1, 2025, 3, 11, 20, 'door')";
 const EXPECTED = [[2022, 6, 925, 'cameras', null], [2025, 3, 20, 'door', [11]], [2026, 1, 130, '', null]];
-const a = await upgrade('423535e', [2022, 2023, 2024, 2025].map((y) => `insert into tariffs(building_id, year, apt, amount) values (1, ${y}, null, 500), (1, ${y}, 11, 430);`).join('')
+const a = await upgrade('c8870f5', [2022, 2023, 2024, 2025].map((y) => `insert into tariffs(building_id, year, apt, amount) values (1, ${y}, null, 500), (1, ${y}, 11, 430);`).join('')
   + 'insert into tariffs(building_id, year, amount) values (1, 2026, 570);' + ONE_OFF);
 check('upgrade: repeated years collapse, the own tariff ends with a return to the base', a[0], [[2022, null, 500], [2026, null, 570], [2022, 11, 430], [2026, 11, null]]);
 check('upgrade: one-off charges become collections', a[1], EXPECTED);
-const b = await upgrade('9fa7993', "insert into tariffs(building_id, year, apt, amount) values (1, 2022, null, 500), (1, 2026, null, 570);" + ONE_OFF);
+const b = await upgrade('89ef48a', "insert into tariffs(building_id, year, apt, amount) values (1, 2022, null, 500), (1, 2026, null, 570);" + ONE_OFF);
 check('upgrade from the from-month schema: one-off charges become collections', b[1], EXPECTED);
 
 // who a collection charges, and how apartment lists read

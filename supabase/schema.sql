@@ -1122,8 +1122,11 @@ begin
   ids := array_remove(ids, uid);
   if cardinality(ids) = 0 then raise exception 'the last person of a tenancy: end the tenancy instead'; end if;
   update public.residents set user_id = ids[1], user2_id = ids[2] where id = r.id;
-  delete from public.resident_people where resident_id = r.id;
-  insert into public.resident_people (building_id, resident_id, user_id) select b, r.id, t.x from unnest(ids[3:]) with ordinality t(x, o) order by t.o;
+  -- the people after the second move up a place: that is part of the tenancy's change above, so the record does not list it again
+  perform set_config('vaad.quiet_people', 'on', true);
+  delete from public.resident_people where resident_id = r.id and user_id <> all(ids[3:]);
+  insert into public.resident_people (building_id, resident_id, user_id) select b, r.id, t.x from unnest(ids[3:]) with ordinality t(x, o) order by t.o on conflict do nothing;
+  perform set_config('vaad.quiet_people', '', true);
 end $$;
 
 -- The tenant moved out: set the exit month of a current tenancy. The committee (and managers) of the building only.
@@ -1394,7 +1397,8 @@ begin
 end $$;
 
 -- ---------- the record of money changes ----------
--- Every added, changed and deleted payment, owner payment, tariff and special collection: who, when, before and after.
+-- Every added, changed and deleted payment, owner payment, tariff and special collection, and every tenancy, ownership and
+-- household member: who, when, before and after.
 -- Written only by the triggers below; nobody reads or writes the table directly (money_history() reads it). It has no
 -- link to buildings, so that deleting rows can never be refused because of it; delete_building() clears its own.
 create table if not exists public.money_log (
@@ -1429,6 +1433,48 @@ begin
   foreach t in array array['payments','owner_payments','tariffs','collections'] loop
     execute format('drop trigger if exists log_money on public.%I', t);
     execute format('create trigger log_money after insert or update or delete on public.%I for each row execute function public.log_money()', t);
+  end loop;
+end $$;
+
+-- The names of the people a tenancy, ownership or household row points at, as they are now (the row only holds ids).
+-- Internal helper: not callable from the app.
+create or replace function public.person_names(j jsonb) returns text
+language sql stable security definer set search_path = public as $$
+  select string_agg(coalesce(nullif(btrim(coalesce(u.first_name, '') || ' ' || coalesce(u.last_name, '')), ''), u.email), ', ' order by k.ord)
+    from unnest(array['user_id', 'user2_id']) with ordinality k(key, ord)
+    join public.users u on u.id = (j ->> k.key)::bigint
+$$;
+revoke all on function public.person_names(jsonb) from public, anon, authenticated;
+
+-- The same record for tenancies, ownerships and household members, with the names of the people added to the values. A household
+-- member removed together with the whole tenancy is not listed on its own: the tenancy's row says it.
+create or replace function public.log_people() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare o jsonb; n jsonb; r jsonb; a int;
+begin
+  if tg_op <> 'INSERT' then o := to_jsonb(old); end if;
+  if tg_op <> 'DELETE' then n := to_jsonb(new); end if;
+  if o = n then return null; end if;
+  r := coalesce(n, o);
+  a := (r ->> 'apt')::int;
+  if tg_table_name = 'resident_people' then
+    if current_setting('vaad.quiet_people', true) = 'on' then return null; end if;
+    select x.apt into a from public.residents x where x.id = (r ->> 'resident_id')::bigint;
+    if not found then return null; end if;
+  end if;
+  if o is not null then o := o || jsonb_build_object('names', public.person_names(o)); end if;
+  if n is not null then n := n || jsonb_build_object('names', public.person_names(n)); end if;
+  insert into public.money_log (building_id, who, what, action, apt, before, after)
+  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), a, o, n);
+  return null;
+end $$;
+revoke all on function public.log_people() from public, anon, authenticated;
+do $$
+declare t text;
+begin
+  foreach t in array array['residents','owners','resident_people'] loop
+    execute format('drop trigger if exists log_people on public.%I', t);
+    execute format('create trigger log_people after insert or update or delete on public.%I for each row execute function public.log_people()', t);
   end loop;
 end $$;
 
