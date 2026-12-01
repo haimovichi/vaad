@@ -481,7 +481,7 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     const cases = [
       ['transaction month, then the oldest unpaid of the last 6', 20, 1000, '2026-04-10', '2026-4:570,2026-2:285,2026-3:145'],
       ['upcoming months once nothing older is unpaid (March has a surcharge)', 21, 2000, '2026-01-05', '2026-1:570,2026-2:570,2026-3:620,2026-4:240'],
-      ['only the last 6 months count as arrears; the rest is parked', 21, 4000, '2026-12-01', '2026-12:570,2026-6:570,2026-7:570,2026-8:570,2026-9:570,2026-10:570,2026-11:570,2026-12:10'],
+      ['only the last 6 months count as arrears; the rest goes to the next month (the rate runs on into 2027)', 21, 4000, '2026-12-01', '2026-12:570,2026-6:570,2026-7:570,2026-8:570,2026-9:570,2026-10:570,2026-11:570,2027-1:10'],
       ['own tariff and a one-off surcharge', 22, 1000, '2026-01-01', '2026-1:300,2026-2:300,2026-3:350,2026-4:50'],
       ['nothing due anywhere: parked on the transaction month', 20, 100, '2030-01-15', '2030-1:100'],
       ['earlier proposals of the same import count as paid', 21, 570, '2026-01-05', '2026-2:570', 570],

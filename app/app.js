@@ -572,56 +572,91 @@ $('#xTable').onchange = async (e) => {
 $('#xYear').onchange = renderExpenses; $('#xCat').onchange = renderExpenses;
 
 /* ================= TARIFFS ================= */
-const tariffWhat = (t) => (t.month ? `תוספת ל${MF[t.month - 1]}${t.apt ? `, דירה ${t.apt}` : ', כל הדירות'}` : t.apt ? `תעריף מיוחד לדירה ${t.apt}` : 'תעריף בסיס');
-// add a tariff, or (with t) change the amount and note of an existing one: setting the same tariff again replaces it
+const tariffWhat = (t) => (t.month ? `תוספת ל${MF[t.month - 1]} ${t.year}${t.apt ? `, דירה ${t.apt}` : ', כל הדירות'}` : t.apt ? (t.amount === null ? `דירה ${t.apt} חוזרת לתעריף הבסיס` : `תעריף מיוחד לדירה ${t.apt}`) : 'תעריף לכל הדירות');
+const monthName = (idx) => { const x = calc.fromMi(idx); return `${MF[x.m - 1]} ${x.y}`; };
+const PAST_TARIFF = 'שימו לב: זה חודש שכבר עבר, החובות מאז יחושבו מחדש.';
+// what saving a monthly rate from month idx would mean, in words
+function ratePreview(apt, idx, amount) {
+  const base = calc.rateAt(DB.tariffs, null, idx); const own = apt ? calc.rateAt(DB.tariffs, apt, idx) : null;
+  const was = own && own.amount !== null ? own.amount : base ? base.amount : 0;
+  const will = amount === null ? (base ? base.amount : 0) : amount;
+  const next = DB.tariffs.filter((x) => !x.month && (x.apt || null) === apt && calc.rateStart(x) > idx).map(calc.rateStart).sort((a, b) => a - b)[0];
+  return `מ${monthName(idx)}${apt ? ` דירה ${apt} תשלם` : ''}: ${fmt(will)} ₪ במקום ${fmt(was)} ₪, ${next ? `עד ${monthName(next - 1)}` : 'עד לשינוי הבא'}.${idx < calc.nowMi() ? ' ' + PAST_TARIFF : ''}`;
+}
+// add a tariff, or (with t) change the amount and note of an existing one: setting the same one again replaces it
 function tariffDialog(t) {
-  const aptOpts = (first) => [{ v: '', t: first }, ...DB.apartments.map((a) => ({ v: String(a.apt), t: String(a.apt) }))];
-  const save = (v, ident) => api('POST', '/api/tariff', { ...ident, amount: v.amount, note: v.note });
   if (t) {
+    const reset = !t.month && t.amount === null;
+    const from = t.month ? calc.mi(t.year, t.month) : calc.rateStart(t);
     return Vaad.form({
       title: 'עריכת תעריף',
       fields: [
-        { k: 'what', type: 'note', text: () => `${tariffWhat(t)}, שנת ${t.year}` },
-        { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, value: t.amount, row: 'value' },
+        { k: 'what', type: 'note', text: () => (t.month ? tariffWhat(t) : `${tariffWhat(t)}, מ${monthName(from)}`) },
+        { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, value: t.amount, show: () => !reset, row: 'value' },
         { k: 'note', label: 'הערה (לא חובה)', width: 200, value: t.note || '', row: 'value' },
+        { k: 'past', type: 'note', text: () => (from < calc.nowMi() ? PAST_TARIFF : '') },
       ],
-      onSubmit: (v) => save(v, { year: t.year, month: t.month || '', apt: t.apt || '' }),
+      onSubmit: (v) => api('POST', '/api/tariff', { year: t.year, month: t.month || '', apt: t.apt || '', fromMonth: t.fromMonth || '', reset, amount: v.amount, note: v.note }),
     });
   }
+  const next = calc.fromMi(calc.nowMi() + 1);
+  const aptNo = (v) => (v.kind === 'apt' ? Number(v.apt) || 0 : 0);
+  const isReset = (v) => v.kind === 'apt' && v.mode === 'reset';
   return Vaad.form({
     title: 'תעריף חדש',
     ok: 'שמור',
     fields: [
-      { k: 'kind', label: 'סוג', type: 'select', options: [{ v: 'base', t: 'תעריף בסיס לשנה' }, { v: 'apt', t: 'תעריף מיוחד לדירה' }, { v: 'extra', t: 'תוספת חד-פעמית לחודש' }], row: 'what' },
-      { k: 'year', label: 'שנה', type: 'number', width: 90, value: now.y, row: 'what' },
-      { k: 'month', label: 'חודש', type: 'select', options: MF.map((m, i) => ({ v: String(i + 1), t: m })), show: (v) => v.kind === 'extra', row: 'what' },
-      { k: 'aptA', label: 'דירה', type: 'select', options: aptOpts('בחרו דירה'), show: (v) => v.kind === 'apt', row: 'what' },
-      { k: 'aptX', label: 'דירה', type: 'select', options: aptOpts('כל הדירות'), show: (v) => v.kind === 'extra', row: 'what' },
-      { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, row: 'value' },
+      { k: 'kind', label: 'סוג', type: 'select', options: [{ v: 'base', t: 'תעריף חודשי לכל הדירות' }, { v: 'apt', t: 'תעריף מיוחד לדירה' }, { v: 'extra', t: 'תוספת חד-פעמית לחודש' }] },
+      { k: 'apt', label: 'מספר דירה', digits: 4, width: 90, show: (v) => v.kind === 'apt', row: 'who' },
+      { k: 'mode', label: 'מה משתנה', type: 'select', options: [{ v: 'amount', t: 'סכום מיוחד' }, { v: 'reset', t: 'חזרה לתעריף הבסיס' }], show: (v) => v.kind === 'apt', row: 'who' },
+      { k: 'aptX', label: 'מספר דירה (ריק = כולן)', digits: 4, width: 90, show: (v) => v.kind === 'extra' },
+      { k: 'm', label: 'מחודש', type: 'select', options: MF.map((x, i) => ({ v: String(i + 1), t: x })), value: String(next.m), row: 'when' },
+      { k: 'year', label: 'שנה', type: 'number', width: 90, value: next.y, row: 'when' },
+      { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, show: (v) => !isReset(v), row: 'value' },
       { k: 'note', label: 'הערה (לא חובה)', width: 200, row: 'value' },
-      { k: 'hint', type: 'note', text: () => 'הגדרה חוזרת משנה את הסכום הקיים.' },
+      { k: 'hint', type: 'note', text: (v) => {
+        const idx = calc.mi(Number(v.year) || next.y, Number(v.m));
+        if (v.kind === 'extra') return `נוסף לתשלום של ${monthName(idx)} בלבד.${idx < calc.nowMi() ? ' ' + PAST_TARIFF : ''}`;
+        if (v.kind === 'apt' && !aptNo(v)) return '';
+        if (!isReset(v) && v.amount === '') return '';
+        return ratePreview(v.kind === 'apt' ? aptNo(v) : null, idx, isReset(v) ? null : Number(v.amount));
+      } },
     ],
     onSubmit: (v) => {
-      if (v.kind === 'apt' && !v.aptA) throw new Error('בחרו דירה');
-      return save(v, { year: v.year, month: v.kind === 'extra' ? v.month : '', apt: v.kind === 'apt' ? v.aptA : v.kind === 'extra' ? v.aptX : '' });
+      if (v.kind === 'apt' && !v.apt) throw new Error('הזינו מספר דירה');
+      const extra = v.kind === 'extra';
+      return api('POST', '/api/tariff', { year: v.year, month: extra ? v.m : '', fromMonth: extra ? '' : v.m, apt: v.kind === 'apt' ? v.apt : extra ? v.aptX : '', reset: isReset(v), amount: v.amount, note: v.note });
     },
   });
 }
-async function loadTariffs() {
-  const list = await api('GET', '/api/tariffs');
-  TARIFFS = list;
-  const rows = [...list].sort((a, b) => b.year - a.year || (a.month || 0) - (b.month || 0) || (a.apt || 0) - (b.apt || 0));
-  $('#tTable').innerHTML = '<tr><th>שנה</th><th class="l">מה</th><th>סכום</th><th class="l opt">הערה</th><th class="opt"></th></tr>' +
-    (rows.length ? rows.map((t) => `<tr><td>${t.year}</td><td class="l">${tariffWhat(t)}</td><td class="n">${fmt(t.amount)} ₪</td><td class="l mute opt">${esc(t.note)}</td><td class="opt"><button class="g" data-edtr="${t.id}" aria-label="עריכה">${ic('pencil')} עריכה</button> <button class="g" data-deltar="${t.id}" aria-label="מחק">${ic('x')}</button></td></tr>`).join('') : '<tr><td colspan="5" class="empty">עוד לא הוגדרו תעריפים.</td></tr>');
-}
 let TARIFFS = [];
+async function loadTariffs() {
+  TARIFFS = await api('GET', '/api/tariffs');
+  const nowIdx = calc.nowMi();
+  const acts = (t) => `<td class="opt"><button class="g" data-edtr="${t.id}" aria-label="עריכה">${ic('pencil')} עריכה</button> <button class="g" data-deltar="${t.id}" aria-label="מחק">${ic('x')}</button></td>`;
+  const rates = TARIFFS.filter((t) => !t.month).sort((a, b) => (a.apt || 0) - (b.apt || 0) || calc.rateStart(b) - calc.rateStart(a));
+  $('#tTable').innerHTML = '<tr><th class="l">חל על</th><th>מחודש</th><th>עד</th><th>לחודש</th><th class="l opt">הערה</th><th class="opt"></th></tr>' +
+    (rates.length ? rates.map((t) => {
+      const from = calc.rateStart(t);
+      const later = rates.filter((x) => (x.apt || 0) === (t.apt || 0) && calc.rateStart(x) > from).map(calc.rateStart).sort((a, b) => a - b)[0];
+      const ended = later !== undefined && later <= nowIdx;
+      const until = later !== undefined ? monthName(later - 1) : from > nowIdx ? 'עוד לא התחיל' : 'בתוקף';
+      return `<tr${ended ? ' class="mute"' : ''}><td class="l">${t.apt ? `דירה ${t.apt}` : 'כל הדירות'}</td><td>${monthName(from)}</td><td>${until}</td><td class="n">${t.amount === null ? 'תעריף בסיס' : fmt(t.amount) + ' ₪'}</td><td class="l mute opt">${esc(t.note)}</td>${acts(t)}</tr>`;
+    }).join('') : '<tr><td colspan="6" class="empty">עוד לא הוגדרו תעריפים.</td></tr>');
+  const extras = TARIFFS.filter((t) => t.month).sort((a, b) => calc.mi(b.year, b.month) - calc.mi(a.year, a.month) || (a.apt || 0) - (b.apt || 0));
+  $('#tExtra').innerHTML = '<tr><th>חודש</th><th class="l">דירות</th><th>סכום</th><th class="l opt">הערה</th><th class="opt"></th></tr>' +
+    (extras.length ? extras.map((t) => `<tr><td>${monthName(calc.mi(t.year, t.month))}</td><td class="l">${t.apt ? `דירה ${t.apt}` : 'כל הדירות'}</td><td class="n">${fmt(t.amount)} ₪</td><td class="l mute opt">${esc(t.note)}</td>${acts(t)}</tr>`).join('') : '<tr><td colspan="5" class="empty">אין תוספות.</td></tr>');
+}
 $('#tNew').onclick = async () => { if (await tariffDialog(null)) { toast('התעריף נשמר'); loadTariffs(); } };
-$('#tTable').onclick = async (e) => {
+$('#sec-tariffs').addEventListener('click', async (e) => {
   const ed = e.target.closest('[data-edtr]');
   if (ed) { const t = TARIFFS.find((x) => String(x.id) === ed.dataset.edtr); if (t && await tariffDialog(t)) { toast('התעריף נשמר'); loadTariffs(); } return; }
   const b = e.target.closest('[data-deltar]'); if (!b) return;
-  try { await api('DELETE', '/api/tariff/' + b.dataset.deltar); toast('נמחק'); loadTariffs(); } catch (err) { toast(err.message); }
-};
+  const t = TARIFFS.find((x) => String(x.id) === b.dataset.deltar); if (!t) return;
+  const what = t.month ? tariffWhat(t) : `${tariffWhat(t)}, מ${monthName(calc.rateStart(t))}`;
+  if (!(await Vaad.ask({ ok: 'מחק', text: `למחוק? ${what}.\nהסכומים לתשלום מאותו חודש יחושבו מחדש.` }))) return;
+  try { await api('DELETE', '/api/tariff/' + t.id); toast('נמחק'); loadTariffs(); } catch (err) { toast(err.message); }
+});
 
 /* ================= WAITING PAYMENTS: the counter on the home screen (they are approved on the bank movements screen) ================= */
 function updatePend() {

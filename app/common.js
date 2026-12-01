@@ -289,6 +289,8 @@ window.Vaad = (function () {
   }
 
   /* ---------- stores ---------- */
+  // amount null is meaningful (an apartment back to the base tariff), so it is not turned into a number
+  const fromTariff = (t) => ({ id: t.id, year: t.year, month: t.month, apt: t.apt, fromMonth: t.from_month || null, amount: t.amount === null ? null : Number(t.amount), note: t.note || '' });
   function supabaseStore(B) {
     const c = client();
     // the database refuses to link a person of a building the caller does not manage (link_guard in schema.sql)
@@ -330,7 +332,7 @@ window.Vaad = (function () {
           apartments: apts.map((a) => ({ apt: a.apt, floor: a.floor || '', rooms: a.rooms, sqm: a.sqm })),
           residents: res.map((r) => fromResident(r, users, accts, extra)),
           owners: own.map((o) => { const u = users.get(o.user_id) || {}; return { id: o.id, apt: o.apt, userId: o.user_id || null, first: u.first_name || '', last: u.last_name || '', phone: u.phone || '', account: acctText(accts, o.user_id), note: o.note || '', entryYear: o.entry_year || null, entryMonth: o.entry_month || null, exitYear: o.exit_year || null, exitMonth: o.exit_month || null }; }),
-          tariffs: tar.map((t) => ({ id: t.id, year: t.year, month: t.month, apt: t.apt, amount: num(t.amount), note: t.note || '' })),
+          tariffs: tar.map(fromTariff),
           payments: pay.map(fromPayment), pending: pend.map(fromPending), expenses: exp.map((e) => ({ id: e.id, y: e.y, m: e.m, d: e.d, category: e.category || '', desc: e.descr || '', amount: num(e.amount), method: e.method || '', note: e.note || '', comment: e.comment || '', source: e.source || 'workbook', txKey: e.tx_key || undefined })),
           bankSeen: m.bankSeen || {}, refSeen: m.refSeen || {}, aliases: m.aliases || {}, ignored: m.ignored || {},
           settings: Object.assign({ title: 'ועד הבית', showNames: false, showDebt: true }, m.settings || {}),
@@ -404,8 +406,8 @@ window.Vaad = (function () {
         if (error || !data.length) throw new Error('אין לך הרשאה לערוך את ההערה');
       },
       async addTariff(t) {
-        const row = ok(await c.from('tariffs').insert({ building_id: B, year: t.year, month: t.month, apt: t.apt, amount: t.amount, note: t.note || null }).select().single());
-        return { id: row.id, year: row.year, month: row.month, apt: row.apt, amount: num(row.amount), note: row.note || '' };
+        const row = ok(await c.from('tariffs').insert({ building_id: B, year: t.year, month: t.month, apt: t.apt, from_month: t.fromMonth, amount: t.amount, note: t.note || null }).select().single());
+        return fromTariff(row);
       },
       async updateTariff(id, t) { ok(await c.from('tariffs').update({ amount: t.amount, note: t.note || null }).eq('id', id).eq('building_id', B)); },
       async deleteTariff(id) { ok(await c.from('tariffs').delete().eq('id', id).eq('building_id', B)); },

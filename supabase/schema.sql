@@ -148,14 +148,40 @@ create table if not exists public.tariffs (
   year int not null, month int, apt int, amount numeric not null, note text
 );
 
--- One base tariff per year, one own tariff per apartment and year, one surcharge per month (for all apartments or for one)
+-- A row without a month is a monthly rate, running from (year, from_month; empty = January) until the next rate of its kind:
+-- the base (no apartment) or one apartment's own, where an empty amount means back to the base. A row with a month is a
+-- one-off surcharge. The block below runs once, when from_month is added: until then a rate lasted for its year only.
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tariffs' and column_name = 'from_month') then
+    alter table public.tariffs add column from_month int;
+    alter table public.tariffs alter column amount drop not null;
+    -- an own tariff ended with its year: where the next year has a base tariff and no own one, return to the base then
+    insert into public.tariffs (building_id, year, apt, amount, from_month)
+      select o.building_id, o.year + 1, o.apt, null, 1 from public.tariffs o
+       where coalesce(o.month, 0) = 0 and coalesce(o.apt, 0) > 0
+         and exists (select 1 from public.tariffs x where x.building_id = o.building_id and x.year = o.year + 1 and coalesce(x.month, 0) = 0 and coalesce(x.apt, 0) = 0)
+         and not exists (select 1 from public.tariffs x where x.building_id = o.building_id and x.year = o.year + 1 and coalesce(x.month, 0) = 0 and x.apt = o.apt);
+    -- a year that only repeats the year before changes nothing now
+    delete from public.tariffs t where coalesce(t.month, 0) = 0 and exists (
+      select 1 from public.tariffs p where p.building_id = t.building_id and coalesce(p.month, 0) = 0 and coalesce(p.apt, 0) = coalesce(t.apt, 0)
+         and p.year = t.year - 1 and p.amount is not distinct from t.amount);
+  end if;
+end $$;
+alter table public.tariffs drop constraint if exists tariffs_from_chk;
+alter table public.tariffs add  constraint tariffs_from_chk check (from_month is null or (coalesce(month, 0) = 0 and from_month between 1 and 12));
+alter table public.tariffs drop constraint if exists tariffs_amount_chk;
+alter table public.tariffs add  constraint tariffs_amount_chk check (amount is not null or (month is null and apt is not null));
+
+-- One rate per kind and starting month, one surcharge per month (for all apartments or for one)
 alter table public.tariffs drop constraint if exists tariffs_year_chk;
 alter table public.tariffs add  constraint tariffs_year_chk  check (year between 2000 and 2100);
 alter table public.tariffs drop constraint if exists tariffs_month_chk;
 alter table public.tariffs add  constraint tariffs_month_chk check (month is null or month between 1 and 12);
 alter table public.tariffs drop constraint if exists tariffs_apt_chk;
 alter table public.tariffs add  constraint tariffs_apt_chk   check (apt is null or apt > 0);
-create unique index if not exists tariffs_unique on public.tariffs (building_id, year, coalesce(month, 0), coalesce(apt, 0));
+drop index if exists public.tariffs_unique;
+create unique index tariffs_unique on public.tariffs (building_id, year, coalesce(month, 0), coalesce(apt, 0), (case when coalesce(month, 0) = 0 then coalesce(from_month, 1) else 0 end));
 
 create table if not exists public.payments (
   id bigint generated always as identity primary key,
@@ -529,13 +555,15 @@ begin
 end $$;
 
 -- ---------- splitting a credit over months (same rules as allocate() in lib/match.js) ----------
--- What an apartment owes for a month: the year's base tariff, replaced by the apartment's own tariff,
--- plus one-off surcharges of that month. Internal helper: not callable from the app.
+-- What an apartment owes for a month: the monthly rate running then (the apartment's own, else the base), plus one-off
+-- surcharges of that month. Same rules as dueFor() in lib/calc.js. Internal helper: not callable from the app.
 create or replace function public.tariff_due(b bigint, a int, y int, m int) returns numeric
 language sql stable security definer set search_path = public as $$
   select coalesce(
-           (select t.amount from public.tariffs t where t.building_id = b and t.year = y and coalesce(t.month, 0) = 0 and t.apt = a order by t.id limit 1),
-           (select t.amount from public.tariffs t where t.building_id = b and t.year = y and coalesce(t.month, 0) = 0 and coalesce(t.apt, 0) = 0 order by t.id limit 1),
+           (select t.amount from public.tariffs t where t.building_id = b and coalesce(t.month, 0) = 0 and t.apt = a
+              and t.year * 12 + coalesce(t.from_month, 1) <= y * 12 + m order by t.year desc, coalesce(t.from_month, 1) desc, t.id limit 1),
+           (select t.amount from public.tariffs t where t.building_id = b and coalesce(t.month, 0) = 0 and coalesce(t.apt, 0) = 0
+              and t.year * 12 + coalesce(t.from_month, 1) <= y * 12 + m order by t.year desc, coalesce(t.from_month, 1) desc, t.id limit 1),
            0)
        + coalesce((select sum(t.amount) from public.tariffs t
                     where t.building_id = b and t.year = y and t.month = m and coalesce(t.apt, 0) in (0, a)), 0)

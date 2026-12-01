@@ -31,7 +31,7 @@ const synthetic = {
     R('9-a', 9, 'רוני', "ג'ורג'"),
   ],
   owners: [{ apt: 8, first: 'רות', last: 'עמית', phone: '', account: '99001' }],
-  tariffs: [{ year: 2026, amount: 570 }, { year: 2026, apt: 3, amount: 400 }, { year: 2026, month: 3, amount: 50 }, { year: 2027, amount: 600 }],
+  tariffs: [{ year: 2026, amount: 570 }, { year: 2026, apt: 3, amount: 400 }, { year: 2026, month: 3, amount: 50 }, { year: 2027, amount: 600 }, { year: 2026, fromMonth: 5, amount: 590 }, { year: 2026, fromMonth: 6, apt: 3, amount: null }],
   payments: [{ key: '2-a', apt: 2, y: 2026, m: 1, amount: 570 }, { key: '2-a', apt: 2, y: 2026, m: 2, amount: 285 }, { key: '3-a', apt: 3, y: 2026, m: 1, amount: 400 }],
   aliases: { 'ישראל ישראלי': 5 },
   bankSeen: {}, refSeen: {}, ignored: {},
@@ -62,7 +62,7 @@ const syntheticTxs = [
   T('2026-04-20', 800, 'העברה אלי שמש'),                                        // a second credit for the same tenancy: its pool grows
   T('2026-03-05', 300, 'העברה דוד כהן'),                                        // shared first and last name? no: unique full name, apt 2 with a partial pool
   T('2026-03-06', 2500, 'העברה דירה 3'),                                        // spills over months, into 2027
-  T('2035-01-15', 100, 'העברה דירה 9'),                                         // nothing due in 2035: parked
+  T('2035-01-15', 100, 'העברה דירה 9'),                                         // far ahead: the last rate still runs
 ];
 // two apartments sharing one bank account: the one known, documented difference (the server does not guess)
 const sharedAcctDb = { ...synthetic, residents: [...synthetic.residents, R('2-b', 9, 'שכן', 'אחר', { account: '0012345678' })] };
@@ -81,7 +81,7 @@ async function load(db) {
   sql += `insert into apartments(building_id, apt) values ${db.apartments.map((a) => `(1, ${a.apt})`).join(',')};\n`;
   sql += `insert into residents(building_id, key, apt, user_id, user2_id, status, entry_month, entry_year, exit_month, exit_year) values ${db.residents.map((r, i) => `(1, ${q(r.key)}, ${r.apt}, ${res[i][0]}, ${res[i][1]}, ${q(r.status)}, ${q(r.entryMonth)}, ${q(r.entryYear)}, ${q(r.exitMonth)}, ${q(r.exitYear)})`).join(',')};\n`;
   if (db.owners.length) sql += `insert into owners(building_id, apt, user_id) values ${db.owners.map((o, i) => `(1, ${o.apt}, ${own[i]})`).join(',')};\n`;
-  sql += `insert into tariffs(building_id, year, month, apt, amount) values ${db.tariffs.map((t) => `(1, ${t.year}, ${q(t.month)}, ${q(t.apt)}, ${t.amount})`).join(',')};\n`;
+  sql += `insert into tariffs(building_id, year, month, apt, from_month, amount) values ${db.tariffs.map((t) => `(1, ${t.year}, ${q(t.month)}, ${q(t.apt)}, ${q(t.fromMonth)}, ${q(t.amount)})`).join(',')};\n`;
   if (db.payments.length) sql += db.payments.reduce((acc, p, i) => (i % 500 ? acc + `,(1, ${q(p.key)}, ${p.apt}, ${p.y}, ${p.m}, ${p.amount})` : acc + `${i ? ';\n' : ''}insert into payments(building_id, key, apt, y, m, amount) values (1, ${q(p.key)}, ${p.apt}, ${p.y}, ${p.m}, ${p.amount})`), '') + ';\n';
   sql += `insert into meta(building_id, name, value) values (1, 'aliases', ${q(JSON.stringify(db.aliases || {}))}::jsonb);\n`;
   await d.exec(sql);
