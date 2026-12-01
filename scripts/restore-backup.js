@@ -8,8 +8,8 @@ const fs = require('fs');
 const { splitSurcharges } = require('../lib/calc');
 const path = require('path');
 
-const ORDER = ['users', 'bank_accounts', 'apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot'];
-const IDENTITY = ['users', 'bank_accounts', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'members']; // "generated always" id columns
+const ORDER = ['users', 'bank_accounts', 'apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'owner_payments', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot'];
+const IDENTITY = ['users', 'bank_accounts', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'owner_payments', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'members']; // "generated always" id columns
 
 function lit(v) {
   if (v === null || v === undefined) return 'null';

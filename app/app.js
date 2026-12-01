@@ -212,9 +212,40 @@ function payTable(list, title) {
     `<tr class="tot"><td colspan="2">סה״כ שולם</td><td class="n">${fmt(total)} ₪</td><td></td></tr></table>` +
     (list.some((p) => !p.date) ? '<div class="foot">תשלומים ישנים מוצגים בלי תאריך.</div>' : '') + '</div>';
 }
+// the owner's account of an apartment (charges asked from an owner who does not live there), apart from the resident's months
+let OPEN = null;   // apartment -> what its owner still owes; read once per drawing of a screen
+const ownerOpen = (apt) => {
+  if (!OPEN) { OPEN = new Map(); for (const c of calc.ownerCharges(DB)) OPEN.set(c.apt, (OPEN.get(c.apt) || 0) + Math.max(0, c.amount - c.paid)); }
+  return OPEN.get(apt) || 0;
+};
+function ownerPanel(apt) {
+  const charges = calc.ownerCharges(DB).filter((c) => c.apt === apt);
+  const paid = (DB.ownerPayments || []).filter((p) => p.apt === apt).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  if (!charges.length && !paid.length) return '';
+  const open = charges.reduce((s, c) => s + Math.max(0, c.amount - c.paid), 0);
+  const names = charges.length ? charges[charges.length - 1].owners : '';
+  return `<div class="pays"><h3>חשבון בעל הדירה${names ? ` · ${esc(names)}` : ''}</h3><div class="balrow">${open > 0 ? `<b class="bad">חוב ${fmt(open)} ₪</b>` : '<b class="good">שולם</b>'}</div>` +
+    (charges.length ? '<table class="p"><tr><th>חודש</th><th>על מה</th><th>חיוב</th><th>שולם</th></tr>' + charges.map((c) => `<tr><td>${MN[c.m - 1]} ${c.y}</td><td>${esc(c.reason)}</td><td class="n">${fmt(c.amount)} ₪</td><td class="n">${fmt(c.paid)} ₪</td></tr>`).join('') + '</table>' : '') +
+    (paid.length ? '<h3>תשלומי בעל הדירה</h3><table class="p"><tr><th>תאריך</th><th>סכום</th><th>אמצעי</th><th></th></tr>' + paid.map((p) => `<tr><td>${fdate(p.date)}</td><td class="n">${fmt(p.amount)} ₪</td><td>${esc(p.method)}${p.src === 'bank' ? ' ' + ic('bank') : ''}</td><td><button class="g" data-delown="${p.id}" aria-label="מחק">${ic('x')}</button></td></tr>`).join('') + '</table>' : '') +
+    (open > 0 ? `<div class="row"><button class="b" data-ownpay="${apt}">+ תשלום של בעל הדירה</button></div>` : '') + '</div>';
+}
+function ownerPaymentDialog(apt) {
+  const open = ownerOpen(apt);
+  return Vaad.form({
+    title: `תשלום של בעל דירה ${apt}`,
+    ok: 'הוסף תשלום',
+    fields: [
+      { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, value: open, row: 'how' },
+      { k: 'method', label: 'אמצעי תשלום', type: 'select', options: ['מזומן', 'שיק', 'העברה בנקאית', 'הוראת קבע'].map((t) => ({ v: t, t })), row: 'how' },
+      { k: 'date', label: 'תאריך', type: 'date', value: new Date().toLocaleDateString('en-CA'), row: 'how' },
+      { k: 'hint', type: 'note', text: () => `בעל הדירה חייב ${fmt(open)} ₪. תשלום חלקי נזקף לחיוב הישן ביותר.` },
+    ],
+    onSubmit: (v) => api('POST', '/api/owner-payment', { apt, amount: v.amount, method: v.method, date: v.date || null }),
+  });
+}
 // full detail for whoever manages the building: exact amounts per month, balance, payments with dates, add and delete
 function detailPanel(r) {
-  if (r.vacant) return '<div class="pays"><div class="foot">אין דייר בדירה. הוסיפו דייר כדי לרשום תשלומים.</div></div>';
+  if (r.vacant) return '<div class="pays"><div class="foot">אין דייר בדירה. הוסיפו דייר כדי לרשום תשלומים.</div></div>' + ownerPanel(r.apt);
   const list = staffPayments(r, year);
   const cells = r.cells.filter((c) => c.status !== 'na');
   const total = list.reduce((s, p) => s + p.amount, 0);
@@ -232,7 +263,7 @@ function detailPanel(r) {
         `<tr class="tot"><td colspan="2">סה״כ שולם</td><td class="n">${fmt(total)} ₪</td><td colspan="2"></td></tr></table>` +
         (list.some((p) => !p.date) ? '<div class="foot">תשלומים ישנים מוצגים בלי תאריך.</div>' : '')
       : `<div class="foot">אין תשלומים רשומים בשנת ${year}.</div>`) +
-    `<div class="row"><button class="b" data-addpay="${esc(r.key)}">+ הוסף תשלום</button></div></div>`;
+    `<div class="row"><button class="b" data-addpay="${esc(r.key)}">+ הוסף תשלום</button></div></div>` + (r.left && DB.residents.some((x) => x.apt === r.apt && x.status !== 'עזב') ? '' : ownerPanel(r.apt));
 }
 // recording a payment for one apartment (the apartment's open panel only shows a button): month, amount, method and date in a dialog
 const PAYROW = {};   // apartment key -> the months and the suggested month and amount of its panel
@@ -255,7 +286,7 @@ function card(r, withMore) {
   const open = withMore && openId === idOf(r);
   const more = withMore ? `<div class="more">${esc(missing(r))}${STAFF && open ? detailPanel(r) : ''}</div>` : '';
   return `<div class="card ${open ? 'open' : ''}" data-id="${esc(idOf(r))}"><div class="top"><div class="num">${r.apt}</div>
-    <div class="who">${esc(r.name || 'דירה ' + r.apt)}<small>${r.tag || ''}</small></div>${badge(r)}</div>
+    <div class="who">${esc(r.name || 'דירה ' + r.apt)}<small>${r.tag || ''}${STAFF && !r.left && ownerOpen(r.apt) > 0 ? ` · חוב בעלים ${fmt(ownerOpen(r.apt))} ₪` : ''}</small></div>${badge(r)}</div>
     <div class="strip">${r.months.map((s, i) => `<i class="${s}" title="${MF[i]}"></i>`).join('')}</div>${more}</div>`;
 }
 const ownsNow = (a) => !VIEWER || VIEWER.ownedNow.includes(a);
@@ -287,6 +318,7 @@ function renderChecklist() {
     steps.map((x) => `<li class="${x[1] ? 'done' : ''}">${x[1] ? ic('checkCircle', 'ok') : ic('circle')} <a href="${x[2]}">${x[0]}</a></li>`).join('') + '</ul>';
 }
 async function renderHome() {
+  OPEN = null;
   updatePend();
   renderChecklist();
   $$('.tab').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
@@ -354,6 +386,14 @@ $('#sec-home').addEventListener('click', async (e) => {
     try { await api('DELETE', '/api/payment/' + del.dataset.delpay); toast('התשלום נמחק'); renderHome(); } catch (err) { toast(err.message); }
     return;
   }
+  const own = e.target.closest('[data-ownpay]');
+  if (own) { if (await ownerPaymentDialog(+own.dataset.ownpay)) { toast('התשלום נוסף'); renderHome(); } return; }
+  const delOwn = e.target.closest('[data-delown]');
+  if (delOwn) {
+    if (!(await Vaad.ask({ ok: 'מחק', text: 'למחוק את התשלום של בעל הדירה?' }))) return;
+    try { await api('DELETE', '/api/owner-payment/' + delOwn.dataset.delown); toast('התשלום נמחק'); renderHome(); } catch (err) { toast(err.message); }
+    return;
+  }
   const c = e.target.closest('.card[data-id]');
   if (!c || tab === 'mine' || e.target.closest('.more')) return;
   openId = openId === c.dataset.id ? null : c.dataset.id; renderHome();
@@ -395,7 +435,7 @@ function renderImp() {
     IMP.items.map((it, i) => `<tr class="${it.sure ? '' : 'warn'}" data-i="${i}">
     <td><input type="checkbox" class="sel" checked></td>
     <td class="hn">${it.date.split('-').reverse().join('/')}</td>
-    <td class="l">${esc(it.desc.slice(0, 70))}<div class="nw mute">${it.date.split('-').reverse().join('/')}</div><div class="mute">${esc(it.how)}${it.sure ? '' : ' — ימתין לאישור הוועד' + (it.suggest ? ` · הצעה: דירה ${it.suggest}` : '') + (it.candidates.length ? ` · דירות אפשריות: ${it.candidates.join(', ')}` : '')}</div></td>
+    <td class="l">${esc(it.desc.slice(0, 70))}<div class="nw mute">${it.date.split('-').reverse().join('/')}</div><div class="mute">${esc(it.how)}${it.sure ? '' : ' — ימתין לאישור הוועד' + (it.how.includes('חיוב בעלים') ? ' · לתשלום של בעל הדירה השאירו בלי דירה ואשרו אחר כך' : '') + (it.suggest ? ` · הצעה: דירה ${it.suggest}` : '') + (it.candidates.length ? ` · דירות אפשריות: ${it.candidates.join(', ')}` : '')}</div></td>
     <td>${fmt(it.amount)}</td>
     <td><select class="apt"><option value="">—</option><option value="ignore">התעלם</option>${IMP.apartments.map((a) => `<option ${a == it.apt ? 'selected' : ''}>${a}</option>`).join('')}</select><div class="mute who2">${esc(it.tenant || '')}</div></td>
     <td class="l opt"><input class="al" style="width:230px" value="${allocText(it.allocations)}"></td>
@@ -478,6 +518,7 @@ async function loadBank() {
 }
 const fmt2 = (n) => n.toLocaleString('he-IL', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
 function renderBank() {
+  OPEN = null;
   const y = $('#bYear').value; const m = $('#bMonth').value; const k = $('#bKind').value; const dir = $('#bDir').value; const q = $('#bQ').value.trim();
   const rows = bList.filter((r) => (!y || r.date.slice(0, 4) === y) && (!m || +r.date.slice(5, 7) === +m) && (!k || r.status.kind === k)
     && (!dir || (dir === 'in' ? r.amount > 0 : r.amount < 0)) && (!q || r.desc.includes(q) || String(r.ref).includes(q)));
@@ -486,7 +527,7 @@ function renderBank() {
   const orphan = DB.pending.filter((p) => !bList.some((r) => r.key === p.txKey)).length;
   if (orphan) $('#bTotal').textContent += ` · ${orphan} ${orphan === 1 ? 'תשלום ממתין' : 'תשלומים ממתינים'} שהשורה שלהם לא נשמרה: העלו שוב את קובץ הבנק.`;
   const what = (s) => {
-    if (s.kind === 'payment') return `${B_KIND.payment}: דירה ${s.apts.join(', ')} <span class="mute">(${s.months.join(', ')})</span>`;
+    if (s.kind === 'payment') return `${B_KIND.payment}: דירה ${s.apts.join(', ')}${s.owner ? ' (בעל הדירה)' : ''} <span class="mute">(${s.months.join(', ')})</span>`;
     if (s.kind === 'pending') return `<b class="bad">${B_KIND.pending}</b>`;
     if (s.kind === 'expense') return `<a href="#expenses">${B_KIND.expense}</a>`;
     if (s.kind === 'cancelled') return `${B_KIND.cancelled} <span class="mute">(${s.deposit ? 'ההפקדה בוטלה' : 'ביטול של הפקדה'} — לא הכנסה ולא הוצאה)</span>${s.warn ? ' <b class="bad">' + ic('alert') + ' ההפקדה כבר נרשמה — יש לבטל את הרישום</b>' : ''}`;
@@ -505,13 +546,16 @@ function bankAct(r) {
   const s = r.status;
   const aptSel = (sel) => `<select class="apt"><option value="">דירה</option>${DB.apartments.map((a) => `<option ${a.apt === sel ? 'selected' : ''}>${a.apt}</option>`).join('')}</select>`;
   const learn = '<label class="mute"><input type="checkbox" class="learn"> זכור</label>';
-  if (s.kind === 'pending') { const p = pendOf(r); return p ? `${aptSel(pendApt(p))} ${learn} <button class="b ok">אשר</button> <button class="g ign">התעלם</button>` : ''; }
-  if (s.kind === 'none' && r.amount > 0) return `${aptSel('')} <input class="al" placeholder="9/2026:570, 10/2026:570" style="width:190px"> ${learn} <button class="b lnk">קשר</button> <button class="g ign">התעלם</button>`;
+  const who = (apt) => `<select class="who" aria-label="לזכות מי"${ownerOpen(apt) > 0 ? '' : ' hidden'}><option value="">לזכות מי?</option><option value="resident">הדייר</option><option value="owner">בעל הדירה</option></select>`;
+  if (s.kind === 'pending') { const p = pendOf(r); return p ? `${aptSel(pendApt(p))} ${who(pendApt(p))} ${learn} <button class="b ok">אשר</button> <button class="g ign">התעלם</button>` : ''; }
+  if (s.kind === 'none' && r.amount > 0) return `${aptSel('')} ${who(0)} <input class="al" placeholder="9/2026:570, 10/2026:570" style="width:190px"> ${learn} <button class="b lnk">קשר</button> <button class="g ign">התעלם</button>`;
   if (s.kind === 'none' && r.amount < 0) return '<button class="b exp">רשום כהוצאה</button> <button class="g ign">התעלם</button>';
   return '';
 }
 $('#bankTable').onchange = async (e) => {
-  const tr = e.target.closest('tr[data-k]'); if (!tr || !e.target.classList.contains('apt') || !tr.querySelector('.al')) return;
+  const tr = e.target.closest('tr[data-k]'); if (!tr || !e.target.classList.contains('apt')) return;
+  const sel = tr.querySelector('.who'); if (sel) { sel.hidden = !(ownerOpen(+e.target.value) > 0); sel.value = ''; }
+  if (!tr.querySelector('.al')) return;
   const r = bList.find((x) => x.key === tr.dataset.k); const apt = +e.target.value;
   if (!apt) { tr.querySelector('.al').value = ''; return; }
   try { const a = await api('GET', `/api/allocate?apt=${apt}&amount=${r.amount}&date=${r.date}`); tr.querySelector('.al').value = allocText(a.allocations); } catch (err) { toast(err.message); }
@@ -520,7 +564,16 @@ $('#bankTable').onclick = async (e) => {
   const tr = e.target.closest('tr[data-k]'); const btn = e.target.closest('button'); if (!tr || !btn) return;
   const r = bList.find((x) => x.key === tr.dataset.k); const base = { key: r.key, date: r.date, desc: r.desc, ref: r.ref, refKey: refKeyOf(r) };
   const apt = +(tr.querySelector('.apt') || {}).value; const learn = !!(tr.querySelector('.learn') || {}).checked;
+  const who = tr.querySelector('.who');
   try {
+    if ((btn.classList.contains('ok') || btn.classList.contains('lnk')) && apt && who && !who.hidden) {
+      if (!who.value) return toast('בחרו אם זה תשלום של הדייר או של בעל הדירה');
+      if (who.value === 'owner') {
+        const p = pendOf(r);
+        await api('POST', '/api/owner-payment', btn.classList.contains('ok') ? { apt, pendingId: p.id } : { apt, amount: r.amount, date: r.date, note: `בנק: ${r.desc.slice(0, 60)}`, txKey: r.key, ref: r.ref, refKey: refKeyOf(r) });
+        toast('נרשם כתשלום של בעל הדירה'); await loadBank(); updatePend(); return;
+      }
+    }
     if (btn.classList.contains('ok')) {
       if (!apt) return toast('בחרו דירה');
       await api('POST', '/api/pending/approve', { id: pendOf(r).id, apt, learn }); toast('התשלום אושר ונרשם');
@@ -704,21 +757,25 @@ function collectionDialog(c) {
       { k: 'm', label: 'בחודש', type: 'select', options: MF.map((x, i) => ({ v: String(i + 1), t: x })), value: String(c ? c.m : next.m), row: 'when' },
       { k: 'year', label: 'שנה', type: 'number', width: 90, value: c ? c.y : next.y, row: 'when' },
       { k: 'amount', label: 'סכום לכל דירה ₪', type: 'number', width: 110, value: c ? c.amount : '', row: 'when' },
+      { k: 'payer', label: 'מי משלם', type: 'select', options: [{ v: 'resident', t: 'הדייר' }, { v: 'owner', t: 'בעל הדירה' }], value: c ? c.payer || 'resident' : 'resident' },
       { k: 'apts', type: 'custom', build: aptPicker(c ? c.apts : null) },
       { k: 'hint', type: 'note', text: (v) => {
         if (!v.apts) return '';
         const { y, m } = when(v); const apts = pickedApts(v.apts);
         if (apts && !apts.length) return 'לא נבחרה אף דירה.';
-        const { charged, empty } = calc.collectionApts(DB, y, m, apts); const each = Number(v.amount) || 0;
+        const owner = v.payer === 'owner';
+        const { charged, empty, separate = [] } = calc.collectionApts(DB, y, m, apts, v.payer); const each = Number(v.amount) || 0;
         return `${charged.length} דירות × ${fmt(each)} ₪ = ${fmt(charged.length * each)} ₪.` +
-          (empty.length ? ` בלי דייר בחודש הזה, לא יחויבו: ${LTR(calc.ranges(empty))}.` : '') + (calc.mi(y, m) < calc.nowMi() ? ' ' + PAST_TARIFF : '');
+          (owner && charged.length > separate.length ? ` ${charged.length - separate.length} דירות שבעל הדירה גר בהן: מתווסף לחשבון הרגיל.` : '') +
+          (separate.length ? ` חשבון נפרד לבעל הדירה, הדייר לא חייב: ${LTR(calc.ranges(separate))}.` : '') +
+          (empty.length ? ` ${owner ? 'בלי בעלים רשום' : 'בלי דייר בחודש הזה'}, לא יחויבו: ${LTR(calc.ranges(empty))}.` : '') + (calc.mi(y, m) < calc.nowMi() ? ' ' + PAST_TARIFF : '');
       } },
     ],
     onSubmit: (v) => {
       const { y, m } = when(v); const apts = pickedApts(v.apts);
       if (apts && !apts.length) throw new Error('בחרו לפחות דירה אחת');
-      if (!calc.collectionApts(DB, y, m, apts).charged.length) throw new Error('באף אחת מהדירות אין דייר בחודש הזה');
-      return api('POST', '/api/collection', { id: c ? c.id : '', y, m, amount: v.amount, reason: v.reason, apts });
+      if (!calc.collectionApts(DB, y, m, apts, v.payer).charged.length) throw new Error(v.payer === 'owner' ? 'באף אחת מהדירות אין בעלים רשום' : 'באף אחת מהדירות אין דייר בחודש הזה');
+      return api('POST', '/api/collection', { id: c ? c.id : '', y, m, amount: v.amount, reason: v.reason, apts, payer: v.payer });
     },
   });
 }
@@ -741,7 +798,7 @@ async function loadTariffs() {
   const cols = [...COLLECTIONS].sort((a, b) => calc.mi(b.y, b.m) - calc.mi(a.y, a.m) || String(a.reason).localeCompare(String(b.reason), 'he'));
   const which = (c) => { if (!c.apts) return 'כל הדירות'; const r = calc.ranges(c.apts); return r.length > 30 ? `<span title="${r}">${c.apts.length} דירות</span>` : `<bdi dir="ltr">${r}</bdi>`; };
   $('#cTable').innerHTML = '<tr><th>חודש</th><th class="l">על מה</th><th class="l">דירות</th><th>לדירה</th><th class="opt">סה״כ</th><th class="opt"></th></tr>' +
-    (cols.length ? cols.map((c) => `<tr><td>${monthName(calc.mi(c.y, c.m))}</td><td class="l">${esc(c.reason) || '<span class="mute">ללא סיבה</span>'}</td><td class="l">${which(c)}</td><td class="n">${fmt(c.amount)} ₪</td><td class="n opt">${fmt(c.amount * calc.collectionApts(DB, c.y, c.m, c.apts).charged.length)} ₪</td>${rowActs('col', c)}</tr>`).join('') : '<tr><td colspan="6" class="empty">אין גבייה מיוחדת.</td></tr>');
+    (cols.length ? cols.map((c) => `<tr><td>${monthName(calc.mi(c.y, c.m))}</td><td class="l">${esc(c.reason) || '<span class="mute">ללא סיבה</span>'}${c.payer === 'owner' ? ' <small class="mute">· בעל הדירה</small>' : ''}</td><td class="l">${which(c)}</td><td class="n">${fmt(c.amount)} ₪</td><td class="n opt">${fmt(c.amount * calc.collectionApts(DB, c.y, c.m, c.apts, c.payer).charged.length)} ₪</td>${rowActs('col', c)}</tr>`).join('') : '<tr><td colspan="6" class="empty">אין גבייה מיוחדת.</td></tr>');
 }
 $('#tNew').onclick = async () => { if (await tariffDialog(null)) { toast('התעריף נשמר'); loadTariffs(); } };
 $('#cNew').onclick = async () => { if (await collectionDialog(null)) { toast('הגבייה נשמרה'); loadTariffs(); } };

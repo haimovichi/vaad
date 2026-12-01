@@ -289,7 +289,8 @@ window.Vaad = (function () {
   }
 
   /* ---------- stores ---------- */
-  const fromCollection = (c) => ({ id: c.id, y: c.y, m: c.m, amount: Number(c.amount), reason: c.reason || '', apts: c.apts || null });
+  const fromCollection = (c) => ({ id: c.id, y: c.y, m: c.m, amount: Number(c.amount), reason: c.reason || '', apts: c.apts || null, payer: c.payer || 'resident' });
+  const fromOwnerPayment = (p) => ({ id: p.id, collectionId: p.collection_id, apt: p.apt, y: p.y, m: p.m, amount: Number(p.amount), method: p.method || '', date: p.paid_on, note: p.note || '', ref: p.ref || undefined, src: p.src, txKey: p.tx_key || undefined });
   // amount null is meaningful (an apartment back to the base tariff), so it is not turned into a number
   const fromTariff = (t) => ({ id: t.id, year: t.year, month: t.month, apt: t.apt, fromMonth: t.from_month || null, amount: t.amount === null ? null : Number(t.amount), note: t.note || '' });
   function supabaseStore(B) {
@@ -326,7 +327,7 @@ window.Vaad = (function () {
     const denied = () => new Error('רק מנהל העל יכול לערוך פרטי אנשים');
     return {
       async load() {
-        const [[apts, res, own, tar, pay, meta, pend, exp, rpl, col]] = await Promise.all([Promise.all(['apartments', 'residents', 'owners', 'tariffs', 'payments', 'meta', 'pending_payments', 'expenses', 'resident_people', 'collections'].map((t) => fetchAll(t, B))), refreshUsers()]);
+        const [[apts, res, own, tar, pay, meta, pend, exp, rpl, col, opay]] = await Promise.all([Promise.all(['apartments', 'residents', 'owners', 'tariffs', 'payments', 'meta', 'pending_payments', 'expenses', 'resident_people', 'collections', 'owner_payments'].map((t) => fetchAll(t, B))), refreshUsers()]);
         const m = Object.fromEntries(meta.map((r) => [r.name, r.value]));
         const extra = new Map(); for (const x of rpl) { if (!extra.has(x.resident_id)) extra.set(x.resident_id, []); extra.get(x.resident_id).push(x); }
         return {
@@ -335,6 +336,7 @@ window.Vaad = (function () {
           owners: own.map((o) => { const u = users.get(o.user_id) || {}; return { id: o.id, apt: o.apt, userId: o.user_id || null, first: u.first_name || '', last: u.last_name || '', phone: u.phone || '', account: acctText(accts, o.user_id), note: o.note || '', entryYear: o.entry_year || null, entryMonth: o.entry_month || null, exitYear: o.exit_year || null, exitMonth: o.exit_month || null }; }),
           tariffs: tar.map(fromTariff),
           collections: col.map(fromCollection),
+          ownerPayments: opay.map(fromOwnerPayment),
           payments: pay.map(fromPayment), pending: pend.map(fromPending), expenses: exp.map((e) => ({ id: e.id, y: e.y, m: e.m, d: e.d, category: e.category || '', desc: e.descr || '', amount: num(e.amount), method: e.method || '', note: e.note || '', comment: e.comment || '', source: e.source || 'workbook', txKey: e.tx_key || undefined })),
           bankSeen: m.bankSeen || {}, refSeen: m.refSeen || {}, aliases: m.aliases || {}, ignored: m.ignored || {},
           settings: Object.assign({ title: 'ועד הבית', showNames: false, showDebt: true }, m.settings || {}),
@@ -347,7 +349,7 @@ window.Vaad = (function () {
       },
       async exportAll() { // every table of this building, as stored (the format scripts/restore-backup.js reads)
         const tables = {};
-        for (const t of ['apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'snapshot']) tables[t] = await fetchAll(t, B);
+        for (const t of ['apartments', 'residents', 'resident_people', 'owners', 'tariffs', 'collections', 'owner_payments', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'snapshot']) tables[t] = await fetchAll(t, B);
         tables.members = ok(await c.from('members').select('*').eq('building_id', B).order('id'));
         const ids = new Set(); // the people this building refers to (users belong to no building)
         for (const r of tables.residents) { ids.add(r.user_id); ids.add(r.user2_id); }
@@ -413,8 +415,8 @@ window.Vaad = (function () {
       },
       async updateTariff(id, t) { ok(await c.from('tariffs').update({ amount: t.amount, note: t.note || null }).eq('id', id).eq('building_id', B)); },
       async deleteTariff(id) { ok(await c.from('tariffs').delete().eq('id', id).eq('building_id', B)); },
-      async addCollection(x) { return fromCollection(ok(await c.from('collections').insert({ building_id: B, y: x.y, m: x.m, amount: x.amount, reason: x.reason, apts: x.apts }).select().single())); },
-      async updateCollection(id, x) { ok(await c.from('collections').update({ y: x.y, m: x.m, amount: x.amount, reason: x.reason, apts: x.apts }).eq('id', id).eq('building_id', B)); },
+      async addCollection(x) { return fromCollection(ok(await c.from('collections').insert({ building_id: B, y: x.y, m: x.m, amount: x.amount, reason: x.reason, apts: x.apts, payer: x.payer }).select().single())); },
+      async updateCollection(id, x) { ok(await c.from('collections').update({ y: x.y, m: x.m, amount: x.amount, reason: x.reason, apts: x.apts, payer: x.payer }).eq('id', id).eq('building_id', B)); },
       async deleteCollection(id) { ok(await c.from('collections').delete().eq('id', id).eq('building_id', B)); },
       // a resident's own special collections (their apartments, their months)
       async getMyCollections() { return ok(await c.rpc('my_collections', { b: B })).map((r) => ({ y: r.y, m: r.m, apt: r.apt, amount: num(r.amount), reason: r.reason || '' })); },
@@ -436,6 +438,9 @@ window.Vaad = (function () {
       async bankRows() { return (await fetchAll('bank_transactions', B)).map((r) => ({ id: r.id, key: r.tx_key, date: r.tx_date, valueDate: r.value_date, desc: r.descr, amount: num(r.amount), balance: r.balance === null ? null : num(r.balance), ref: r.ref || '', fee: r.fee || '', channel: r.channel || '', raw: r.raw, uploadedAt: r.uploaded_at, uploadedBy: r.uploaded_by || '' })); },
       async approvePending(id, apt, learn) { ok(await c.rpc('approve_pending', { pid: id, a: apt, learn })); },
       async ignorePending(id) { ok(await c.rpc('ignore_pending', { pid: id })); },
+      async approvePendingOwner(id, apt) { ok(await c.rpc('approve_pending_owner', { pid: id, a: apt })); },
+      async addOwnerPayments(rows) { ok(await c.from('owner_payments').insert(rows.map((p) => ({ building_id: B, collection_id: p.collectionId, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note || null, ref: p.ref || null, src: p.src, tx_key: p.txKey || null })))); },
+      async deleteOwnerPayment(id) { ok(await c.from('owner_payments').delete().eq('id', id).eq('building_id', B)); },
       async updateResident(r) { // status: the building's staff; a person's details: the super user (RLS enforces it)
         ok(await c.from('residents').update({ status: r.status }).eq('id', r.id).eq('building_id', B));
         const save = async (uid, f, force) => {
@@ -582,8 +587,9 @@ window.Vaad = (function () {
           db = await (await fetch('demo-db.json')).json();
           const split = window.VaadLib.calc.splitSurcharges(db.tariffs);
           db.tariffs = split.tariffs; db.collections = split.collections.map((x) => ({ ...x, id: nextId++ }));
+          db.ownerPayments = [];
           (db.expenses || []).forEach((e, i) => { e.id = e.id || i + 1; });
-          if (params.get('empty')) for (const k of ['apartments', 'residents', 'owners', 'tariffs', 'collections', 'payments', 'expenses']) db[k] = [];   // demo of a building nobody has set up yet
+          if (params.get('empty')) for (const k of ['apartments', 'residents', 'owners', 'tariffs', 'collections', 'ownerPayments', 'payments', 'expenses']) db[k] = [];   // demo of a building nobody has set up yet
           // the same person (same name and phone) is one user, however many apartments they own or rent
           const person = (first, last, phone, account) => {
             if (!(first || last || phone)) return null;
@@ -605,7 +611,7 @@ window.Vaad = (function () {
         return db;
       },
       async addPayments(rows) { return rows.map((r) => ({ ...r, id: nextId++ })); },
-      async exportAll() { const d = await this.load(); return { building: { id: 1, name: 'demo' }, tables: { apartments: d.apartments, residents: d.residents, owners: d.owners, tariffs: d.tariffs, collections: d.collections || [], payments: d.payments, expenses: d.expenses || [], meta: [], members }, demo: true }; },
+      async exportAll() { const d = await this.load(); return { building: { id: 1, name: 'demo' }, tables: { apartments: d.apartments, residents: d.residents, owners: d.owners, tariffs: d.tariffs, collections: d.collections || [], owner_payments: d.ownerPayments || [], payments: d.payments, expenses: d.expenses || [], meta: [], members }, demo: true }; },
       async deletePayment() {}, async updateResident() {}, async saveMeta() {},
       async addApartment() {},
       async updateApartment() {},
@@ -644,6 +650,17 @@ window.Vaad = (function () {
       async syncLogin() {},
       async addTariff(t) { return { ...t, id: nextId++ }; }, async updateTariff() {}, async deleteTariff() {},
       async addCollection(x) { return { ...x, id: nextId++ }; }, async updateCollection() {}, async deleteCollection() {},
+      async addOwnerPayments(rows) { const d = await this.load(); d.ownerPayments = (d.ownerPayments || []).concat(rows.map((r) => ({ ...r, id: nextId++ }))); },
+      async deleteOwnerPayment() {},
+      async approvePendingOwner(id, apt) {
+        const d = await this.load(); const it = d.pending.find((x) => x.id === id);
+        if (!it) throw new Error('לא נמצא');
+        const calc = window.VaadLib.calc;
+        const parts = calc.allocateOwner(calc.ownerCharges(d).filter((c) => c.apt === apt), it.amount);
+        if (!parts) throw new Error('more than the owner owes');
+        await this.addOwnerPayments(parts.map((p) => ({ ...p, method: it.method, date: it.date, note: it.note, ref: it.ref, src: 'bank', txKey: it.txKey })));
+        d.pending = d.pending.filter((x) => x.id !== id);
+      },
       async getMyCollections() {
         const d = await this.load();
         const mine = [...new Set(me.building ? me.building.linkedApts : [])];

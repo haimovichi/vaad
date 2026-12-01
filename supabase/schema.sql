@@ -192,6 +192,24 @@ create table if not exists public.collections (
   apts int[] check (apts is null or (cardinality(apts) > 0 and 0 < all(apts)))
 );
 create index if not exists collections_building_idx on public.collections(building_id, y, m);
+-- Who a collection is asked from: whoever lives there, or the apartment's owner. An owner charge on an apartment the owner
+-- lives in is part of what that home owes; on any other apartment with a recorded owner it is a separate owner charge,
+-- paid through owner_payments and never part of the resident's months.
+alter table public.collections add column if not exists payer text not null default 'resident';
+alter table public.collections drop constraint if exists collections_payer_chk;
+alter table public.collections add  constraint collections_payer_chk check (payer in ('resident', 'owner'));
+create unique index if not exists collections_building_id on public.collections(building_id, id);
+create table if not exists public.owner_payments (
+  id bigint generated always as identity primary key,
+  building_id bigint not null references public.buildings(id) on delete cascade,
+  collection_id bigint not null,
+  apt int not null,
+  y int not null, m int not null,            -- the month of the charge being paid
+  amount numeric not null check (amount > 0),
+  method text, paid_on date, note text, ref text, src text, tx_key text,
+  foreign key (building_id, collection_id) references public.collections(building_id, id)   -- a collection with payments stays
+);
+create index if not exists owner_payments_idx on public.owner_payments(building_id, apt);
 -- one-off charges used to be rows of tariffs with a month: they move here, and no such row can be added any more
 with moved as (delete from public.tariffs where month is not null returning *)
 insert into public.collections (building_id, y, m, amount, reason, apts)
@@ -414,12 +432,31 @@ begin
                                  'viewer', jsonb_build_object('past', past, 'ownedNow', to_jsonb(owned_now)));
 end $$;
 
+-- Does the owner live in apartment a in month index i (year*12 + month-1)? The tenancy of that month is marked as the
+-- owner's, or one of the apartment's owners of that month is in the household. Same rules as ownerLives() in lib/calc.js.
+create or replace function public.owner_lives(b bigint, a int, i int) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select coalesce(r.role = 'בעלים', false) or exists (
+             select 1 from public.owners o where o.building_id = b and o.apt = a and o.user_id is not null
+                and coalesce(nullif(o.entry_year, 0) * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1, 0) <= i
+                and i <= (case when coalesce(o.exit_year, 0) <> 0 then o.exit_year * 12 + coalesce(nullif(o.exit_month, 0), 12) - 1 else 2147483647 end)
+                and (o.user_id in (coalesce(r.user_id, 0), coalesce(r.user2_id, 0))
+                     or exists (select 1 from public.resident_people rp where rp.resident_id = r.id and rp.user_id = o.user_id)))
+      from public.residents r
+     where r.building_id = b and r.apt = a
+       and (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end) <= i
+       and i <= (case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end)
+     order by r.id limit 1), false)
+$$;
+
 -- the special collections of the caller's own apartments, in the months of their own periods (my_periods)
 create or replace function public.my_collections(b bigint) returns table (y int, m int, apt int, amount numeric, reason text)
 language sql stable security definer set search_path = public as $$
   select c.y, c.m, a.apt, c.amount, c.reason
     from public.collections c cross join (select distinct p.apt from public.my_periods(b) p) a
    where c.building_id = b and (c.apts is null or a.apt = any(c.apts))
+     and (c.payer = 'resident' or public.owner_lives(b, a.apt, c.y * 12 + c.m - 1))
      and exists (select 1 from public.my_periods(b) p where p.apt = a.apt and c.y * 12 + c.m - 1 between p.f and p.t)
    order by c.y, c.m, c.id, a.apt
 $$;
@@ -467,7 +504,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_super() then raise exception 'not allowed' using errcode = '42501'; end if;
   return jsonb_build_object(
-    'payments', (select count(*) from public.payments where building_id = b),
+    'payments', (select count(*) from public.payments where building_id = b) + (select count(*) from public.owner_payments where building_id = b),
     'pending', (select count(*) from public.pending_payments where building_id = b),
     'expenses', (select count(*) from public.expenses where building_id = b),
     'bank', (select count(*) from public.bank_transactions where building_id = b));
@@ -582,6 +619,19 @@ begin
 end $$;
 
 -- ---------- splitting a credit over months (same rules as allocate() in lib/match.js) ----------
+-- The separate owner charges of building b and what was paid on each. Same rules as ownerCharges() in lib/calc.js.
+create or replace function public.owner_charges(b bigint) returns table (collection_id bigint, apt int, y int, m int, amount numeric, paid numeric)
+language sql stable security definer set search_path = public as $$
+  select c.id, x.apt, c.y, c.m, c.amount,
+         coalesce((select sum(p.amount) from public.owner_payments p where p.collection_id = c.id and p.apt = x.apt), 0)
+    from public.collections c join public.apartments x on x.building_id = c.building_id and (c.apts is null or x.apt = any(c.apts))
+   where c.building_id = b and c.payer = 'owner'
+     and exists (select 1 from public.owners o, (select c.y * 12 + c.m - 1 as i) t where o.building_id = b and o.apt = x.apt
+                    and coalesce(nullif(o.entry_year, 0) * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1, 0) <= t.i
+                and t.i <= (case when coalesce(o.exit_year, 0) <> 0 then o.exit_year * 12 + coalesce(nullif(o.exit_month, 0), 12) - 1 else 2147483647 end))
+     and not public.owner_lives(b, x.apt, c.y * 12 + c.m - 1)
+$$;
+
 -- What an apartment owes for a month: the monthly rate running then (the apartment's own, else the base), plus the special
 -- collections of that month. Same rules as dueFor() in lib/calc.js. Internal helper: not callable from the app.
 create or replace function public.tariff_due(b bigint, a int, y int, m int) returns numeric
@@ -593,7 +643,8 @@ language sql stable security definer set search_path = public as $$
               and t.year * 12 + coalesce(t.from_month, 1) <= y * 12 + m order by t.year desc, coalesce(t.from_month, 1) desc, t.id limit 1),
            0)
        + coalesce((select sum(c.amount) from public.collections c
-                    where c.building_id = b and c.y = tariff_due.y and c.m = tariff_due.m and (c.apts is null or a = any(c.apts))), 0)
+                    where c.building_id = b and c.y = tariff_due.y and c.m = tariff_due.m and (c.apts is null or a = any(c.apts))
+                      and (c.payer = 'resident' or public.owner_lives(b, a, c.y * 12 + c.m - 1))), 0)
 $$;
 
 -- The tenancy of apartment a covering month index tx (year*12 + month-1): the one whose entry..exit months contain it,
@@ -668,6 +719,7 @@ begin
        or exists (select 1 from public.meta s where s.building_id = b and s.name = 'ignored' and s.value ? k)
        or (rk is not null and exists (select 1 from public.meta s where s.building_id = b and s.name = 'refSeen' and s.value ? rk))
        or exists (select 1 from public.payments p where p.building_id = b and p.tx_key = k)
+       or exists (select 1 from public.owner_payments p where p.building_id = b and p.tx_key = k)
        or exists (select 1 from public.pending_payments p where p.building_id = b and p.tx_key = k)
     then continue; end if;
 
@@ -716,6 +768,28 @@ begin
   return n;
 end $$;
 
+-- Approve a pending credit as the owner's payment for apartment a: it pays the apartment's owner charges, oldest first,
+-- and may not be more than they still owe. Returns the number of rows added. Managers only.
+create or replace function public.approve_pending_owner(pid bigint, a int) returns int
+language plpgsql security definer set search_path = public as $$
+declare pp record; x record; rest numeric; part numeric; n int := 0;
+begin
+  select * into pp from public.pending_payments where id = pid for update;
+  if not found or not public.can_manage(pp.building_id) then raise exception 'not allowed' using errcode = '42501'; end if;
+  if pp.amount > (select coalesce(sum(greatest(oc.amount - oc.paid, 0)), 0) from public.owner_charges(pp.building_id) oc where oc.apt = a) + 0.005
+  then raise exception 'more than the owner owes'; end if;
+  rest := pp.amount;
+  for x in select * from public.owner_charges(pp.building_id) oc where oc.apt = a and oc.amount - oc.paid > 0.005 order by oc.y, oc.m, oc.collection_id loop
+    part := least(rest, x.amount - x.paid);
+    exit when part <= 0;
+    insert into public.owner_payments (building_id, collection_id, apt, y, m, amount, method, paid_on, note, ref, src, tx_key)
+    values (pp.building_id, x.collection_id, a, x.y, x.m, part, pp.method, pp.paid_on, pp.note, pp.ref, 'bank', pp.tx_key);
+    rest := rest - part; n := n + 1;
+  end loop;
+  delete from public.pending_payments where id = pid;
+  return n;
+end $$;
+
 -- A pending credit that is not a dues payment: ignored, like an ignored row of the bank import. Managers only.
 create or replace function public.ignore_pending(pid bigint) returns void
 language plpgsql security definer set search_path = public as $$
@@ -738,10 +812,11 @@ end $$;
 create or replace function public.propose_credits(b bigint, credits jsonb) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare
-  c jsonb; res jsonb := '[]'; pool jsonb := '{}'; m record; ap int; d date; amt numeric; tk text; parts jsonb; how text; sure boolean; cands int[];
+  c jsonb; res jsonb := '[]'; pool jsonb := '{}'; m record; ap int; d date; amt numeric; tk text; parts jsonb; how text; sure boolean; cands int[]; owing int[];
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   if jsonb_typeof(credits) is distinct from 'array' then raise exception 'credits must be a list'; end if;
+  select coalesce(array_agg(distinct oc.apt), '{}') into owing from public.owner_charges(b) oc where oc.amount - oc.paid > 0.005;
   for c in select * from jsonb_array_elements(credits) loop
     d := (c ->> 'date')::date; amt := (c ->> 'amount')::numeric;
     if d is null or amt is null or amt <= 0 then raise exception 'each credit needs a date and a positive amount'; end if;
@@ -750,6 +825,7 @@ begin
     else
       select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''));
       ap := m.apt; how := m.how; sure := m.sure; cands := m.candidates;
+      if coalesce(ap = any(owing), false) or coalesce(cands, '{}') && owing then sure := false; how := how || ' · חיוב בעלים פתוח'; end if;
     end if;
     tk := null; parts := '[]';
     if ap is not null then
@@ -788,6 +864,7 @@ begin
     if k is null then raise exception 'each row needs a key'; end if;
     if exists (select 1 from public.meta s where s.building_id = b and s.name in ('bankSeen', 'ignored') and s.value ? k)
        or exists (select 1 from public.payments p where p.building_id = b and p.tx_key = k)
+       or exists (select 1 from public.owner_payments p where p.building_id = b and p.tx_key = k)
        or exists (select 1 from public.pending_payments p where p.building_id = b and p.tx_key = k)
        or exists (select 1 from public.expenses e where e.building_id = b and e.tx_key = k)
        or (rk is not null and exists (select 1 from public.meta s where s.building_id = b and s.name = 'refSeen' and s.value ? rk))
@@ -1303,7 +1380,7 @@ declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
@@ -1311,6 +1388,8 @@ begin
 end $$;
 revoke all on function public.tariff_due(bigint, int, int, int) from public, anon, authenticated;   -- internal helpers
 revoke all on function public.my_periods(bigint) from public, anon, authenticated;
+revoke all on function public.owner_lives(bigint, int, int) from public, anon, authenticated;
+revoke all on function public.owner_charges(bigint) from public, anon, authenticated;
 revoke all on function public.tenancy_at(bigint, int, int) from public, anon, authenticated;
 revoke all on function public.person_for(bigint, text, text, text) from public, anon, authenticated;
 revoke all on function public.person_with_login(bigint, text, text, text, text) from public, anon, authenticated;
@@ -1330,6 +1409,7 @@ alter table public.owners            enable row level security;
 alter table public.resident_people   enable row level security;
 alter table public.tariffs          enable row level security;
 alter table public.collections       enable row level security;
+alter table public.owner_payments    enable row level security;
 alter table public.payments          enable row level security;
 alter table public.pending_payments  enable row level security;
 alter table public.bank_transactions enable row level security;
@@ -1356,7 +1436,7 @@ drop function if exists public.app_role(bigint);
 do $$
 declare t text;
 begin
-  foreach t in array array['apartments','residents','owners','resident_people','tariffs','collections','payments','pending_payments','meta'] loop
+  foreach t in array array['apartments','residents','owners','resident_people','tariffs','collections','owner_payments','payments','pending_payments','meta'] loop
     execute format($p$create policy manage_all on public.%I for all to authenticated using (public.can_manage(building_id)) with check (public.can_manage(building_id))$p$, t);
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
   end loop;

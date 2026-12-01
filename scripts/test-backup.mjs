@@ -24,6 +24,8 @@ await src.exec(`
   insert into owners(building_id, apt, user_id, note) values (1,8,4,'note with ''quotes''');
   insert into tariffs(building_id, year, apt, amount, note) values (1,2026,null,570.00,'base');
   insert into collections(building_id, y, m, amount, reason, apts) values (1,2026,1,130.50,'o''brien roof',null),(1,2026,2,40,'stairs','{8,3}');
+  update collections set payer = 'owner' where reason = 'stairs';
+  insert into owner_payments(building_id, collection_id, apt, y, m, amount, method, paid_on) select 1, id, 8, 2026, 2, 15, 'cash', '2026-02-05' from collections where reason = 'stairs';
   insert into payments(building_id, key, apt, y, m, amount, method, paid_on, note, ref, src, tx_key) values
     (1,'8-ברקת',8,2026,3,570,'הוראת קבע','2026-03-15','בנק: מ''ש','975','bank','2026-03-15|975|570'),
     (1,'8-ברקת',8,2026,4,1140.25,'העברה',null,'',null,'excel',null),(2,'3-x',3,2026,1,1,'x',null,'',null,'manual',null);
@@ -39,7 +41,7 @@ await src.exec(`
 
 // "export" building 1 the way the app does: every table's rows for that building, as JSON
 const tables = {};
-for (const t of ['apartments', 'residents', 'owners', 'tariffs', 'collections', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot']) {
+for (const t of ['apartments', 'residents', 'owners', 'tariffs', 'collections', 'owner_payments', 'payments', 'pending_payments', 'expenses', 'bank_transactions', 'meta', 'members', 'snapshot']) {
   tables[t] = JSON.parse(JSON.stringify((await src.query(`select * from ${t} where building_id = 1 order by 1, 2`)).rows));
 }
 // the people this building refers to (users have no building of their own)
