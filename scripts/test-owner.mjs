@@ -89,6 +89,21 @@ check('a stranger cannot approve as the owner', await resident('nobody@x.com', '
 check('a tenant of a rented apartment does not see the owner charges', (await resident('t2@x.com', 'select reason from public.my_collections(1)')).length, 0);
 check('an owner who lives there sees the charge with their home', (await resident('o1@x.com', 'select reason from public.my_collections(1)')).map((r) => r.reason), ['roof']);
 
+// what owners see: their own apartments and months only
+await db.exec("update users set email = 'o2@x.com' where id = 3; update users set email = 'old6@x.com' where id = 8; update users set email = 'new6@x.com' where id = 9;"
+  + " insert into members(building_id, user_id, role, apt) values (1, 3, 'apt_owner', 2), (1, 8, 'apt_owner', 6), (1, 9, 'apt_owner', 6);"
+  + " insert into owner_payments(building_id, collection_id, apt, y, m, amount, method, paid_on, note) values (1, 1, 6, 2026, 3, 40, 'cash', '2026-04-01', 'secret bank text')");
+const seen = async (email) => {
+  const c = await resident(email, 'select apt, y, m, amount::float a, paid::float p from public.my_owner_charges(1)');
+  const p = await resident(email, 'select * from public.my_owner_payments(1)');
+  return [c.map((r) => [r.apt, r.m, r.a, r.p]), p.map((r) => [r.apt, Number(r.amount), Object.keys(r).join()])];
+};
+check('an owner sees their charges and payments', await seen('o2@x.com'), [[[2, 3, 300, 300], [2, 7, 100, 50]], [[2, 50, 'apt,amount,method,paid_on'], [2, 300, 'apt,amount,method,paid_on']]]);
+check('a former owner sees only their months', await seen('old6@x.com'), [[[6, 3, 300, 40]], [[6, 40, 'apt,amount,method,paid_on']]]);
+check('the new owner sees nothing from before the sale', await seen('new6@x.com'), [[[6, 7, 100, 0]], []]);
+check('a tenant sees none of it', await seen('t2@x.com'), [[], []]);
+check('a stranger sees none of it', await seen('nobody@x.com'), [[], []]);
+
 // the app's service, money reports and bank status
 const data = fresh();
 const store = { addOwnerPayments: async (rows) => { data.ownerPayments.push(...rows.map((r, i) => ({ ...r, id: data.ownerPayments.length + i + 1 }))); }, saveMeta: async () => {}, load: async () => data, saveSnapshot: async () => {}, updateCollection: async () => {}, deleteCollection: async () => {}, deleteOwnerPayment: async () => {} };

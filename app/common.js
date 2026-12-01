@@ -438,6 +438,11 @@ window.Vaad = (function () {
       async bankRows() { return (await fetchAll('bank_transactions', B)).map((r) => ({ id: r.id, key: r.tx_key, date: r.tx_date, valueDate: r.value_date, desc: r.descr, amount: num(r.amount), balance: r.balance === null ? null : num(r.balance), ref: r.ref || '', fee: r.fee || '', channel: r.channel || '', raw: r.raw, uploadedAt: r.uploaded_at, uploadedBy: r.uploaded_by || '' })); },
       async approvePending(id, apt, learn) { ok(await c.rpc('approve_pending', { pid: id, a: apt, learn })); },
       async ignorePending(id) { ok(await c.rpc('ignore_pending', { pid: id })); },
+      // an apartment owner's own separate charges and payments
+      async getMyOwnerAccount() {
+        const [charges, paid] = await Promise.all([c.rpc('my_owner_charges', { b: B }).then(ok), c.rpc('my_owner_payments', { b: B }).then(ok)]);
+        return { charges: charges.map((r) => ({ apt: r.apt, y: r.y, m: r.m, reason: r.reason || '', amount: num(r.amount), paid: num(r.paid) })), payments: paid.map((r) => ({ apt: r.apt, amount: num(r.amount), method: r.method || '', date: r.paid_on })) };
+      },
       async approvePendingOwner(id, apt) { ok(await c.rpc('approve_pending_owner', { pid: id, a: apt })); },
       async addOwnerPayments(rows) { ok(await c.from('owner_payments').insert(rows.map((p) => ({ building_id: B, collection_id: p.collectionId, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note || null, ref: p.ref || null, src: p.src, tx_key: p.txKey || null })))); },
       async deleteOwnerPayment(id) { ok(await c.from('owner_payments').delete().eq('id', id).eq('building_id', B)); },
@@ -650,6 +655,10 @@ window.Vaad = (function () {
       async syncLogin() {},
       async addTariff(t) { return { ...t, id: nextId++ }; }, async updateTariff() {}, async deleteTariff() {},
       async addCollection(x) { return { ...x, id: nextId++ }; }, async updateCollection() {}, async deleteCollection() {},
+      async getMyOwnerAccount() {
+        const d = await this.load(); const own = new Set(me.building ? me.building.ownerApts : []);
+        return { charges: window.VaadLib.calc.ownerCharges(d).filter((x) => own.has(x.apt)), payments: (d.ownerPayments || []).filter((p) => own.has(p.apt)) };
+      },
       async addOwnerPayments(rows) { const d = await this.load(); d.ownerPayments = (d.ownerPayments || []).concat(rows.map((r) => ({ ...r, id: nextId++ }))); },
       async deleteOwnerPayment() {},
       async approvePendingOwner(id, apt) {
@@ -664,7 +673,7 @@ window.Vaad = (function () {
       async getMyCollections() {
         const d = await this.load();
         const mine = [...new Set(me.building ? me.building.linkedApts : [])];
-        return (d.collections || []).flatMap((x) => mine.filter((a) => !x.apts || x.apts.includes(a)).map((apt) => ({ y: x.y, m: x.m, apt, amount: x.amount, reason: x.reason })));
+        return (d.collections || []).flatMap((x) => mine.filter((a) => window.VaadLib.calc.collectionsOf({ ...d, collections: [x] }, a, x.y, x.m).length).map((apt) => ({ y: x.y, m: x.m, apt, amount: x.amount, reason: x.reason })));
       },
       // demo mode only: the same rules as the server functions propose_credits and save_import, in memory
       async proposeCredits(list) {

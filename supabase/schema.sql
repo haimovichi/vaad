@@ -632,6 +632,24 @@ language sql stable security definer set search_path = public as $$
      and not public.owner_lives(b, x.apt, c.y * 12 + c.m - 1)
 $$;
 
+-- An apartment owner's separate charges and payments, for the apartments and months they own or owned (my_periods): the
+-- reason, amounts, date and method only, never notes or bank details. Tenants and other residents get nothing.
+create or replace function public.my_owner_charges(b bigint) returns table (apt int, y int, m int, reason text, amount numeric, paid numeric)
+language sql stable security definer set search_path = public as $$
+  select oc.apt, oc.y, oc.m, c.reason, oc.amount, oc.paid
+    from public.owner_charges(b) oc join public.collections c on c.id = oc.collection_id
+   where exists (select 1 from public.my_periods(b) p where p.kind = 'apt_owner' and p.apt = oc.apt and oc.y * 12 + oc.m - 1 between p.f and p.t)
+   order by oc.y, oc.m, oc.collection_id, oc.apt
+$$;
+create or replace function public.my_owner_payments(b bigint) returns table (apt int, amount numeric, method text, paid_on date)
+language sql stable security definer set search_path = public as $$
+  select o.apt, o.amount, o.method, o.paid_on
+    from public.owner_payments o
+   where o.building_id = b
+     and exists (select 1 from public.my_periods(b) p where p.kind = 'apt_owner' and p.apt = o.apt and o.y * 12 + o.m - 1 between p.f and p.t)
+   order by o.paid_on desc, o.id desc
+$$;
+
 -- What an apartment owes for a month: the monthly rate running then (the apartment's own, else the base), plus the special
 -- collections of that month. Same rules as dueFor() in lib/calc.js. Internal helper: not callable from the app.
 create or replace function public.tariff_due(b bigint, a int, y int, m int) returns numeric
@@ -1380,7 +1398,7 @@ declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);

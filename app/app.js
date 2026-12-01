@@ -164,7 +164,7 @@ window.addEventListener('hashchange', route);
 /* ================= HOME ================= */
 const now = STAFF ? calc.fromMi(calc.nowMi()) : SNAP.now;
 const years = STAFF ? Array.from({ length: now.y - calc.fromMi(calc.START).y + 1 }, (_, i) => calc.fromMi(calc.START).y + i) : SNAP.years;
-let year = years.includes(now.y) ? now.y : years[years.length - 1]; let openId = null;   // someone who left sees only their own years
+let year = years.includes(now.y) || !years.length ? now.y : years[years.length - 1]; let openId = null;   // someone who left sees only their own years
 for (const y of years) $('#year').add(new Option(y, y));
 $('#year').value = year;
 const VIEWER = (SNAP && SNAP.viewer) || null;   // a resident: whether they moved out, and the apartments they own today
@@ -242,6 +242,15 @@ function ownerPaymentDialog(apt) {
     ],
     onSubmit: (v) => api('POST', '/api/owner-payment', { apt, amount: v.amount, method: v.method, date: v.date || null }),
   });
+}
+// what the apartment's owner sees of their separate account (all years: an unpaid charge must not disappear with the year)
+function myOwnerBox(account, apt) {
+  const charges = account.charges.filter((c) => c.apt === apt); const paid = account.payments.filter((p) => p.apt === apt);
+  if (!charges.length && !paid.length) return '';
+  const open = charges.reduce((s, c) => s + Math.max(0, c.amount - c.paid), 0);
+  return `<div class="pays"><h3>החיובים שלי כבעל הדירה</h3><div class="balrow">${open > 0 ? `<b class="bad">לתשלום ${fmt(open)} ₪</b>` : '<b class="good">שולם</b>'}</div>` +
+    (charges.length ? '<table class="p"><tr><th>חודש</th><th>על מה</th><th>סכום</th><th>שולם</th></tr>' + charges.map((c) => `<tr><td>${MN[c.m - 1]} ${c.y}</td><td>${esc(c.reason)}</td><td class="n">${fmt(c.amount)} ₪</td><td class="n">${fmt(c.paid)} ₪</td></tr>`).join('') + '</table>' : '') +
+    (paid.length ? '<h3>התשלומים שלי כבעל הדירה</h3><table class="p"><tr><th>תאריך</th><th>סכום</th><th>אמצעי</th></tr>' + paid.map((p) => `<tr><td>${fdate(p.date)}</td><td class="n">${fmt(p.amount)} ₪</td><td>${esc(p.method)}</td></tr>`).join('') + '</table>' : '') + '</div>';
 }
 // full detail for whoever manages the building: exact amounts per month, balance, payments with dates, add and delete
 function detailPanel(r) {
@@ -323,7 +332,7 @@ async function renderHome() {
   renderChecklist();
   $$('.tab').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
   const all = rowsFor(year); const listed = all.filter((r) => !r.left); const current = listed.filter((r) => !r.vacant); const idx = now.m - 1;
-  if (!STAFF && !all.length) {   // a building nobody has set up yet
+  if (!STAFF && !all.length && !(tab === 'mine' && BLD.ownerApts.length)) {   // a building nobody has set up yet
     $('#sum').innerHTML = ''; $('#q').hidden = true; $('#mlabels').style.display = 'none'; $('#oldBox').style.display = 'none';
     $('#list').innerHTML = '<div class="empty">הבניין עוד לא הוגדר. כשהוועד ישלים, התשלומים יופיעו כאן.</div>';
     return;
@@ -340,15 +349,18 @@ async function renderHome() {
   if (tab === 'mine') {
     if (!myApts.length) { $('#list').innerHTML = `<div class="empty">אין דירה מקושרת לחשבון הזה.<br>${BLD.grantable.includes('tenant') ? 'אפשר לקשר דירה בתפריט "אנשים".' : 'בקשו מוועד הבית לקשר את הדירה שלכם.'}</div>`; return; }
     const rowOf = (a) => listed.find((r) => r.apt === a);
-    $('#list').innerHTML = myApts.map((a) => `<div class="aptsec" data-apt="${a}">${rowOf(a) ? card(rowOf(a), false) : `<div class="empty">דירה ${a} לא נמצאה</div>`}<div class="tn"></div><div class="cl"></div><div class="pp"><div class="pays foot">טוען תשלומים…</div></div></div>`).join('');
+    $('#list').innerHTML = myApts.map((a) => `<div class="aptsec" data-apt="${a}">${rowOf(a) ? card(rowOf(a), false) : `<div class="empty">${STAFF ? `דירה ${a} לא נמצאה` : `דירה ${a}: אין תשלומים להצגה בשנה הזו`}</div>`}<div class="tn"></div><div class="own"></div><div class="cl"></div><div class="pp"><div class="pays foot">טוען תשלומים…</div></div></div>`).join('');
     let tenants = []; let tenErr = '';
     let charges = [];
     if (!STAFF) { try { charges = await store.getMyCollections(); } catch (e) { /* the list is extra: the payments still show */ } }
+    let account = { charges: [], payments: [] };
+    if (!STAFF && BLD.ownerApts.length) { try { account = await store.getMyOwnerAccount(); } catch (e) { toast('לא הצלחנו לטעון את חשבון בעל הדירה: ' + e.message); } }
     if (my !== seq) return;
     try { tenants = await tenantsOfMyApartments(); } catch (e) { tenErr = e.message; }
     for (const a of myApts) {
       const sec2 = $(`.aptsec[data-apt="${a}"]`); if (!sec2) continue;
       if (BLD.ownerApts.includes(a) && ownsNow(a)) sec2.querySelector('.tn').innerHTML = tenErr ? `<div class="pays foot">לא הצלחנו לטעון את פרטי הדייר: ${esc(tenErr)}</div>` : tenantsBox(tenants, a);
+      sec2.querySelector('.own').innerHTML = myOwnerBox(account, a);
       const mine = charges.filter((c) => c.apt === a && c.y === year);
       if (mine.length) sec2.querySelector('.cl').innerHTML = `<div class="pays"><h3>גבייה מיוחדת ב-${year}</h3><table class="p"><tr><th>חודש</th><th>על מה</th><th>סכום</th></tr>` +
         mine.map((c) => `<tr><td>${MF[c.m - 1]}</td><td>${esc(c.reason)}</td><td class="n">${fmt(c.amount)} ₪</td></tr>`).join('') + '</table></div>';
