@@ -37,6 +37,7 @@ if (STAFF) api('POST', '/api/snapshot/renew').catch((e) => console.warn('board n
 
 /* ---------- header ---------- */
 document.body.classList.toggle('staff', STAFF);
+document.body.classList.add('hasmenu');
 const ic = Vaad.ic;
 /* ---------- narrow screens: the columns marked "opt" are hidden; a tap on the row shows them under it ---------- */
 const labelFold = (t) => { const th = t.rows[0] ? [...t.rows[0].cells] : []; for (const r of t.rows) { if (r.cells.length !== th.length) continue; r.querySelectorAll('td.opt').forEach((td) => { const l = ((th[td.cellIndex] || {}).textContent || '').trim(); td.dataset.l = l ? l + ':' : ''; }); } };
