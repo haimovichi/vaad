@@ -62,6 +62,7 @@ const SCREENS = [
   ['bank', 'תנועות בנק', 'bank', 'כספים', 'bank', () => STAFF],
   ['expenses', 'הוצאות', 'receipt', 'כספים', 'expenses', () => STAFF],
   ['tariffs', 'תעריפים', 'banknote', 'כספים', 'tariffs', () => STAFF],
+  ['history', 'היסטוריית שינויים', 'clock', 'כספים', 'history', () => STAFF],
   ['apts', 'דירות', 'apartments', 'ניהול', 'people', () => STAFF],
   ['everyone', 'אנשים', 'users', 'ניהול', 'people', () => STAFF],
   ['share', 'מה הדיירים רואים', 'megaphone', 'ניהול', 'more', () => STAFF],
@@ -71,7 +72,7 @@ const PANE = { apts: 'p-apts', everyone: 'p-everyone', share: 'm-share', backup:
 const LEGACY = { people: 'everyone', more: 'share' };   // old #people/users style addresses
 const ALIAS = { users: 'everyone' };                                          // the old roles list is now the one people table
 const screens = SCREENS.filter((x) => !x[5] || x[5]());
-const LOAD = { home: () => renderHome(), tariffs: () => loadTariffs(), expenses: () => loadExpenses(), bank: () => loadBank(), summary: () => renderSummary(), apts: () => loadApts(), everyone: () => loadPeople(), share: () => loadShare(), backup: () => showLastBackup() };
+const LOAD = { home: () => renderHome(), history: () => loadHistory(), tariffs: () => loadTariffs(), expenses: () => loadExpenses(), bank: () => loadBank(), summary: () => renderSummary(), apts: () => loadApts(), everyone: () => loadPeople(), share: () => loadShare(), backup: () => showLastBackup() };
 let menuHtml = '<div class="mh"><span>תפריט</span><button id="mclose" aria-label="סגור">' + ic('x') + '</button></div>'; let grp = null;
 for (const x of screens) {
   if (x[3] !== grp) { grp = x[3]; if (grp) menuHtml += `<h4>${grp}</h4>`; }
@@ -155,7 +156,7 @@ function route() {
   sec = s; sub = u;
   const def = screens.find((x) => x[0] === s);
   $$('#menu a[data-k]').forEach((a) => a.classList.toggle('on', a.dataset.k === s));
-  ['home', 'bank', 'summary', 'expenses', 'tariffs', 'people', 'more'].forEach((k) => $('#sec-' + k).classList.toggle('hide', k !== def[4]));
+  ['home', 'bank', 'summary', 'expenses', 'tariffs', 'history', 'people', 'more'].forEach((k) => $('#sec-' + k).classList.toggle('hide', k !== def[4]));
   Object.entries(PANE).forEach(([k, id]) => $('#' + id).classList.toggle('hide', k !== s));
   document.body.classList.toggle('wide', s === 'bank');   // the bank table has many columns: it may use the whole width
   $('#scr').textContent = s === 'home' ? 'בית' : def[1];
@@ -831,6 +832,48 @@ $('#sec-tariffs').addEventListener('click', async (e) => {
   if (!(await Vaad.ask({ ok: 'מחק', text: `למחוק? ${what}` }))) return;
   try { await api('DELETE', `/api/${deltar ? 'tariff' : 'collection'}/${t.id}`); toast('נמחק'); loadTariffs(); } catch (err) { toast(err.message); }
 });
+
+/* ================= HISTORY OF MONEY CHANGES (written by the database, read only) ================= */
+let HIST = [];
+const H_WHAT = { payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1] };
+const H_VERB = { insert: ['נוסף', 'נוספה'], update: ['שונה', 'שונתה'], delete: ['נמחק', 'נמחקה'] };
+const H_FIELD = { amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
+const money = (n) => Number(n).toLocaleString('he-IL', { maximumFractionDigits: 2 });
+function histValue(k, v) {
+  if (v === null || v === undefined || v === '') return '—';
+  if (k === 'amount') return money(v) + ' ₪';
+  if (k === 'payer') return v === 'owner' ? 'בעל הדירה' : 'הדייר';
+  if (k === 'paid_on') return fdate(v);
+  if (Array.isArray(v)) return LTR(calc.ranges(v));
+  return String(v);
+}
+function histText(h) {
+  const [name, f] = H_WHAT[h.what] || [h.what, 0]; const r = h.after || h.before || {};
+  const month = (y, m) => (m ? `${MF[m - 1]} ${y}` : String(y || ''));
+  const about = h.what === 'tariffs'
+    ? `${r.apt ? `דירה ${r.apt}` : 'כל הדירות'}, ${r.amount === null ? 'חזרה לתעריף הבסיס' : money(r.amount) + ' ₪'}, מ${month(r.year, r.from_month || 1)}`
+    : h.what === 'collections' ? `${r.reason || 'ללא סיבה'}, ${money(r.amount)} ₪ לדירה, ${month(r.y, r.m)}`
+      : `דירה ${r.apt}, ${money(r.amount)} ₪, ${month(r.y, r.m)}`;
+  const changed = h.action === 'update' ? Object.keys(H_FIELD).filter((k) => JSON.stringify((h.before || {})[k]) !== JSON.stringify((h.after || {})[k]))
+    .map((k) => `${H_FIELD[k]}: ${histValue(k, h.before[k])} ← ${histValue(k, h.after[k])}`) : [];
+  return `${H_VERB[h.action][f]} ${name}: ${about}${changed.length ? ` (${changed.join(', ')})` : ''}`;
+}
+function renderHistory() {
+  const apt = +$('#hApt').value; const only = $('#hOnly').checked;
+  const rows = HIST.filter((h) => (!apt || h.apt === apt || ((h.after || h.before || {}).apts || []).includes(apt)) && (!only || h.action !== 'insert'));
+  $('#hTable').innerHTML = '<tr><th>מתי</th><th class="l">מה קרה</th><th class="l">מי</th></tr>' +
+    (rows.length ? rows.map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="l">${h.action === 'delete' ? `<b class="bad">${esc(histText(h))}</b>` : esc(histText(h))}</td><td class="l">${h.who ? `<bdi>${esc(h.who)}</bdi>` : '<span class="mute">ישירות במסד הנתונים</span>'}</td></tr>`).join('')
+      : `<tr><td colspan="3" class="empty">${HIST.length ? 'אין שורות שמתאימות לסינון.' : 'עוד לא נרשמו שינויים.'}</td></tr>`) +
+    (HIST.length >= 1000 ? '<tr><td colspan="3" class="mute">מוצגים 1,000 השינויים האחרונים.</td></tr>' : '');
+}
+async function loadHistory() {
+  try { HIST = await api('GET', '/api/history'); } catch (e) { toast(e.message); HIST = []; }
+  const keep = $('#hApt').value;
+  $('#hApt').innerHTML = '<option value="">כל הדירות</option>' + DB.apartments.map((a) => `<option value="${a.apt}">דירה ${a.apt}</option>`).join('');
+  $('#hApt').value = keep;
+  renderHistory();
+}
+$('#hApt').onchange = renderHistory; $('#hOnly').onchange = renderHistory;
 
 /* ================= WAITING PAYMENTS: the counter on the home screen (they are approved on the bank movements screen) ================= */
 function updatePend() {

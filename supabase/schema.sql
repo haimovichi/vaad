@@ -525,6 +525,7 @@ begin
     raise exception 'type the building name to confirm' using errcode = 'P0001';
   end if;
   delete from public.buildings where id = b;
+  delete from public.money_log where building_id = b;
 end $$;
 
 -- the users row for an email, created (email only) when missing. Granting a role to a person who is not a user yet
@@ -1392,13 +1393,65 @@ begin
   end loop;
 end $$;
 
+-- ---------- the record of money changes ----------
+-- Every added, changed and deleted payment, owner payment, tariff and special collection: who, when, before and after.
+-- Written only by the triggers below; nobody reads or writes the table directly (money_history() reads it). It has no
+-- link to buildings, so that deleting rows can never be refused because of it; delete_building() clears its own.
+create table if not exists public.money_log (
+  id bigint generated always as identity primary key,
+  building_id bigint not null,
+  at timestamptz not null default now(),
+  who text not null default '',          -- the login email; empty = a change made without a login (the SQL editor, restore)
+  what text not null,                    -- the table
+  action text not null check (action in ('insert', 'update', 'delete')),
+  apt int, before jsonb, after jsonb
+);
+create index if not exists money_log_building_idx on public.money_log(building_id, id desc);
+alter table public.money_log enable row level security;
+revoke all on public.money_log from anon, authenticated;
+
+create or replace function public.log_money() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare o jsonb; n jsonb; r jsonb;
+begin
+  if tg_op <> 'INSERT' then o := to_jsonb(old); end if;
+  if tg_op <> 'DELETE' then n := to_jsonb(new); end if;
+  if o = n then return null; end if;
+  r := coalesce(n, o);
+  insert into public.money_log (building_id, who, what, action, apt, before, after)
+  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), (r ->> 'apt')::int, o, n);
+  return null;
+end $$;
+revoke all on function public.log_money() from public, anon, authenticated;
+do $$
+declare t text;
+begin
+  foreach t in array array['payments','owner_payments','tariffs','collections'] loop
+    execute format('drop trigger if exists log_money on public.%I', t);
+    execute format('create trigger log_money after insert or update or delete on public.%I for each row execute function public.log_money()', t);
+  end loop;
+end $$;
+
+-- the history of building b, newest first, for whoever manages it. The super user stays unnamed to everyone else.
+create or replace function public.money_history(b bigint, lim int default 1000)
+returns table (id bigint, at timestamptz, who text, what text, action text, apt int, before jsonb, after jsonb)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
+  return query
+    select l.id, l.at,
+           case when not public.is_super() and exists (select 1 from public.super_users s where s.email = l.who) then 'מנהל המערכת' else l.who end,
+           l.what, l.action, l.apt, l.before, l.after
+      from public.money_log l where l.building_id = b order by l.id desc limit lim;
+end $$;
+
 -- every function is callable only by logged-in users
 do $$
 declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','money_history','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
