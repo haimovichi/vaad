@@ -890,6 +890,11 @@ function renderHistory() {
 }
 async function loadHistory() {
   try { HIST = await api('GET', '/api/history'); } catch (e) { toast(e.message); HIST = []; }
+  // the residents' board is saved by whoever manages the building: the database stamps who saved it last
+  store.getBoard().then((b) => {
+    $('#hBoard').textContent = b && b.publishedAt ? 'לוח הדיירים פורסם לאחרונה ' + new Date(b.publishedAt).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) + (b.publishedBy ? ' על ידי ' + b.publishedBy : '') + '. הוא מתעדכן אוטומטית אחרי כל שינוי.' : '';
+    $('#hBoard').classList.toggle('hide', !$('#hBoard').textContent);
+  }).catch(() => $('#hBoard').classList.add('hide'));
   const keep = $('#hApt').value;
   $('#hApt').innerHTML = '<option value="">כל הדירות</option>' + DB.apartments.map((a) => `<option value="${a.apt}">דירה ${a.apt}</option>`).join('');
   $('#hApt').value = keep;
@@ -992,7 +997,7 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
       { k: 'last', label: 'שם משפחה', width: 120, value: val('last'), row: 'name' },
       { k: 'phone', label: 'טלפון', type: 'tel', width: 120, ltr: true, value: val('phone'), row: 'contact' },
       ...(ME.isSuper ? [{ k: 'account', label: 'חשבונות בנק (מופרדים בפסיק)', width: 200, ltr: true, value: val('account'), show: (v) => edit || !v.apt, row: 'contact' }] : []),
-      { k: 'email', label: 'אימייל (לא חובה)', type: 'email', wide: true, ltr: true, value: val('email') },
+      { k: 'email', label: 'אימייל (לא חובה)', type: 'email', wide: true, ltr: true, value: val('email'), ...(edit && !ME.isSuper ? { lock: () => true, fill: () => val('email'), hint: 'רק מנהל המערכת משנה אימייל של אדם קיים' } : {}) },
       ...(roles.length ? [{ k: 'roleSec', type: 'section', label: 'תפקידים' }, ...roles] : []),
       { k: 'aptSec', type: 'section', label: 'דירות' },
       ...recFields,
@@ -1031,7 +1036,8 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
         for (const k of ['first', 'last', 'phone', 'email', 'account']) if ((v[k] || '').trim() !== val(k)) patch[k] = v[k];
         const gone = recs.filter((x, i) => v['r' + i + '_del']);
         if (gone.length && !(await Vaad.ask({ ok: 'הסר', text: `להסיר ${gone.length === 1 ? 'את הרשומה' : gone.length + ' רשומות'} לצמיתות? הסרה היא לרשומה שנוספה בטעות; אם האדם עבר או מכר, סמנו חודש סיום.` }))) throw new Error('לא נשמר');
-        if (Object.keys(patch).length) emit('PUT', '/api/user', { id: u.id, patch });
+        if (ME.isSuper) { if (Object.keys(patch).length) emit('PUT', '/api/user', { id: u.id, patch }); }
+        else if ('first' in patch || 'last' in patch || 'phone' in patch) emit('PUT', '/api/person', { userId: u.id, first: v.first, last: v.last, phone: v.phone });
         for (const [i, x] of recs.entries()) {
           const p = 'r' + i + '_'; const rec = x.rec;
           if (v[p + 'del']) { if (x.t) emit('POST', '/api/tenancy/remove', { key: rec.key }); else emit('DELETE', '/api/owner/' + rec.id); continue; }
@@ -1137,7 +1143,7 @@ function renderPeople() {
       nwf('טלפון', u.phone ? telLink(u.phone) : '<span class="mute">—</span>') + nwf('תפקיד', roles(rs)) + field('אימייל', cell(u, 'email', true)) + (ME.isSuper ? field('חשבונות בנק', cell(u, 'account', true)) : '') +
       (acc.length ? field('כניסה לאפליקציה', acc.map((r) => chip(r, u)).join(' ')) : u.email ? field('כניסה לאפליקציה', '<span class="mute">אין (לאימייל אין דירה או תפקיד)</span>') : '') +
       (old.length ? field('דיירים לשעבר', old.map((r) => chip(r, u)).join(' ')) : '') +
-      '<div>' + (ME.isSuper && u.id ? `<button class="g" data-pe="${u.id}">${ic('pencil')} עריכה</button> ` : '') + '</div></div></td></tr>';
+      '<div>' + (STAFF && u.id ? `<button class="g" data-pe="${u.id}">${ic('pencil')} עריכה</button> ` : '') + '</div></div></td></tr>';
   };
   $('#pTable').innerHTML = `<tr><th></th><th class="l sortable" data-s="name">שם${PSORT.k === 'last' || PSORT.k === 'first' ? ` <span class="mute">${ic('up')} ${PSORT.k === 'last' ? 'משפחה' : 'פרטי'}</span>` : ''}</th><th class="l opt">טלפון</th><th class="l sortable" data-s="tenant">דייר${arrow('tenant')}</th><th class="l sortable" data-s="owner">בעלים${arrow('owner')}</th><th class="l opt">מנהל</th></tr>` + (list.map(({ u, rs, loose }) => {
     const key = esc(String(u.id || u.email)); const open = PEXP.has(String(u.id || u.email));

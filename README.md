@@ -84,7 +84,7 @@ npm run dev     # http://localhost:3000/index.html?demo=committee
 Other demos: `demo=super`, `manager`, `tenant`, `apt_owner`, `multi` (committee + tenant + apartment owner). Demo mode keeps changes in memory only.
 
 ## Tests
-`npm test` runs the role tests, the migration test and the backup test (in-process Postgres, no Supabase needed). `npm run test:seed` checks the generated seed.
+`npm test` runs the role tests, the migration test and the backup test (in-process Postgres, no Supabase needed). `npm run test:seed` checks the generated seed (generate it first with `npm run seed:sql -- owner@example.com`: the test expects that committee email).
 
 ## Notes
 - Free Supabase projects pause after a week of no activity; resume from the dashboard if that happens.

@@ -4,6 +4,8 @@ import fs from 'fs';
 const db = new PGlite();
 await db.exec(`create role anon nologin; create role authenticated nologin; create schema auth;
   create function auth.jwt() returns jsonb language sql stable as $$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(auth.jwt() ->> 'sub', '')::uuid $$;
+  create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
   grant usage on schema public, auth to anon, authenticated;`);
 await db.exec(fs.readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
 await db.exec(fs.readFileSync(new URL('../supabase/seed.sql', import.meta.url), 'utf8'));

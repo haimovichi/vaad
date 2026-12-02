@@ -299,9 +299,30 @@ create table if not exists public.snapshot (
   updated_at timestamptz not null default now()
 );
 
+-- the board is computed in the browser of whoever manages the building and saved here: who saved it last, and when, is stamped by
+-- the database (not by the browser), so a strange board can be traced to a person
+alter table public.snapshot add column if not exists updated_by text;
+
 -- ---------- who is calling ----------
+-- The login email of the caller. It counts only when the sign-in service has confirmed the address: should sign-ups ever be
+-- allowed without a confirmation (a setting of Supabase Auth), a login that typed someone else's address gets nothing here.
 create or replace function public.me() returns text
-language sql stable set search_path = public as $$ select lower(coalesce(auth.jwt() ->> 'email', '')) $$;
+language sql stable security definer set search_path = public as $$
+  select case when exists (select 1 from auth.users u where u.id = auth.uid() and u.email_confirmed_at is null) then ''
+              else lower(coalesce(auth.jwt() ->> 'email', '')) end
+$$;
+
+create or replace function public.snapshot_stamp() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if public.me() = '' then return new; end if;   -- no login: the SQL editor, a restore (it keeps the saved stamp)
+  new.updated_by := public.me();
+  new.updated_at := now();
+  return new;
+end $$;
+revoke all on function public.snapshot_stamp() from public, anon, authenticated;
+drop trigger if exists snapshot_stamp on public.snapshot;
+create trigger snapshot_stamp before insert or update on public.snapshot for each row execute function public.snapshot_stamp();
 
 -- the users row of the caller (by login email), null when there is none
 create or replace function public.my_uid() returns bigint
@@ -408,7 +429,11 @@ declare
 begin
   select data into s from public.snapshot where building_id = b;
   if s is null then return null; end if;
-  if public.can_manage(b) then return s; end if;
+  if public.can_manage(b) then
+    return s || (select jsonb_build_object('publishedAt', x.updated_at,
+                   'publishedBy', case when not public.is_super() and exists (select 1 from public.super_users su where su.email = x.updated_by) then 'מנהל המערכת' else x.updated_by end)
+                   from public.snapshot x where x.building_id = b);
+  end if;
   select jsonb_agg(to_jsonb(p)) into per from public.my_periods(b) p;   -- read once: the loop below asks about every month
   if per is null then return null; end if;
   tenant_now := exists (select 1 from jsonb_to_recordset(per) p(kind text, apt int, f int, t int) where p.kind = 'tenant' and today between p.f and p.t);
@@ -781,7 +806,7 @@ create or replace function public.approve_pending(pid bigint, a int, learn boole
 language plpgsql security definer set search_path = public as $$
 declare pp record; d date; tk text; n int;
 begin
-  select * into pp from public.pending_payments where id = pid;
+  select * into pp from public.pending_payments where id = pid for update;
   if not found or not public.can_manage(pp.building_id) then raise exception 'not allowed' using errcode = '42501'; end if;
   if not exists (select 1 from public.apartments x where x.building_id = pp.building_id and x.apt = a) then raise exception 'no such apartment'; end if;
   d := coalesce(pp.paid_on, make_date(pp.y, pp.m, 1));
@@ -826,7 +851,7 @@ create or replace function public.ignore_pending(pid bigint) returns void
 language plpgsql security definer set search_path = public as $$
 declare pp record;
 begin
-  select * into pp from public.pending_payments where id = pid;
+  select * into pp from public.pending_payments where id = pid for update;
   if not found or not public.can_manage(pp.building_id) then raise exception 'not allowed' using errcode = '42501'; end if;
   if pp.tx_key is not null then
     insert into public.meta (building_id, name, value) values (pp.building_id, 'ignored', jsonb_build_object(pp.tx_key, true))
@@ -1382,6 +1407,8 @@ begin
   if public.me() = '' or public.is_super() then return new; end if;
   foreach u in array array[(j ->> 'user_id')::bigint, (j ->> 'user2_id')::bigint] loop
     continue when u is null;
+    -- the super user's own person row is never tied to a building by anyone else (it would show their name and phone there)
+    if public.user_is_super(u) then raise exception 'the person belongs to another building' using errcode = '42501'; end if;
     continue when exists (select 1 from public.residents r where r.building_id = b and u in (r.user_id, r.user2_id))
                or exists (select 1 from public.resident_people rp where rp.building_id = b and rp.user_id = u)
                or exists (select 1 from public.owners o where o.building_id = b and o.user_id = u)
@@ -1535,6 +1562,8 @@ begin
         insert into public.bank_accounts (user_id, account) select uid, w from unnest(want) w
          where not exists (select 1 from public.bank_accounts x where x.user_id = uid and x.account = w);
       end if;
+    elsif k = 'editPerson' then   -- the staff's change of a person's name and phone (the super user's is updateUser)
+      perform public.edit_person(b, (a ->> 0)::bigint, a ->> 1, a ->> 2, a ->> 3);
     elsif k = 'addUser' then
       insert into public.users (first_name, last_name, phone, email)
       values (nullif(btrim(a -> 0 ->> 'first'), ''), nullif(btrim(a -> 0 ->> 'last'), ''), nullif(btrim(a -> 0 ->> 'phone'), ''), lower(nullif(btrim(a -> 0 ->> 'email'), '')))

@@ -467,7 +467,7 @@ window.Vaad = (function () {
       // the steps of one save of a person, done by the database as one transaction (all or none)
       async applyOps(ops) {
         const { error } = await c.rpc('apply_ops', { b: B, ops });
-        if (error) throw new Error(error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
+        if (error) throw new Error(/another building/.test(error.message) || error.code !== '42501' ? heb(error.message) : 'אין לך הרשאה');
         await refreshUsers();
       },
       async editPerson(uid, first, last, phone) {

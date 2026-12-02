@@ -1,4 +1,5 @@
 const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const show=id=>{for(const x of ['loading','login','sent','noaccess','pick','consent'])$('#'+x).classList.toggle('hide',x!==id)};
 (async()=>{
   try{
@@ -7,7 +8,7 @@ const show=id=>{for(const x of ['loading','login','sent','noaccess','pick','cons
     // whoever has access agrees to the terms and the privacy policy first (once for each version of the texts)
     if(!me.consented&&(me.isSuper||me.isManager||me.memberships.length)){show('consent');return}
     if(me.isSuper&&!me.building)return Vaad.go('platform.html');
-    if(me.memberships.length>1&&!me.building){$('#pickList').innerHTML=me.memberships.map(m=>`<button class="g" data-b="${m.id}">${m.name}<br><small>${m.roles.map(r=>Vaad.ROLE_LABEL[r]).join(', ')}</small></button>`).join('');show('pick');return}
+    if(me.memberships.length>1&&!me.building){$('#pickList').innerHTML=me.memberships.map(m=>`<button class="g" data-b="${m.id}">${esc(m.name)}<br><small>${m.roles.map(r=>Vaad.ROLE_LABEL[r]).join(', ')}</small></button>`).join('');show('pick');return}
     // the super user lands on the page of all buildings unless he already opened one in this session; everyone else on his building
     if(me.building)return Vaad.go('app.html');
     $('#naEmail').textContent=me.email;show('noaccess');

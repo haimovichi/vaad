@@ -7,6 +7,8 @@ const { buildRestoreSql } = createRequire(import.meta.url)('./restore-backup.js'
 
 const stub = `create role anon nologin; create role authenticated nologin; create schema auth;
   create function auth.jwt() returns jsonb language sql stable as $$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(auth.jwt() ->> 'sub', '')::uuid $$;
+  create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
   grant usage on schema public, auth to anon, authenticated;`;
 const schema = fs.readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
 async function fresh() { const d = new PGlite(); await d.exec(stub); await d.exec(schema); return d; }
