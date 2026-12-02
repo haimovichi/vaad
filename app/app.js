@@ -439,15 +439,23 @@ async function preview() {
   }
   // a credit the server is not sure about waits for approval unless an apartment is picked here: the suggestion is only shown
   for (const it of IMP.items) if (!it.sure) { it.suggest = it.apt; it.apt = null; it.tenancy = null; it.tenant = ''; it.allocations = []; }
-  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות · כבר רשומות: ${IMP.known} · לפני ${IMP.from || '—'} (נחשבות כרשומות): ${IMP.before} · הפקדות חדשות לבדיקה: ${IMP.items.length} · חיובים להוצאות: ${IMP.expenses.length}`;
+  const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
+  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות, נקראו מהשורה הראשונה · רשומות ושלמות: ${IMP.known}${IMP.ignored ? ' · מדולגות: ' + IMP.ignored : ''} · יושלמו לפי הבנק: ${nMerge} · הפקדות חדשות לבדיקה: ${IMP.items.length} · חיובים חדשים להוצאות: ${IMP.expenses.length}`;
   renderImp();
   await loadBank();
 }
 const allocText = (a) => a.map((x) => `${x.m}/${x.y}:${x.amount}`).join(', ');
 function parseAlloc(t) { return t.split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const m = /^(\d{1,2})\/(\d{4}):(\d+(?:\.\d+)?)$/.exec(s); if (!m) throw new Error('פורמט חלוקה: 9/2026:570, 10/2026:570'); return { m: +m[1], y: +m[2], amount: +m[3] }; }); }
 function renderImp() {
-  $('#impCard').classList.toggle('hide', !IMP.items.length); $('#impActions').classList.toggle('hide', !IMP.items.length && !IMP.expenses.length);
+  const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
+  $('#impCard').classList.toggle('hide', !IMP.items.length); $('#impActions').classList.toggle('hide', !IMP.items.length && !IMP.expenses.length && !nMerge);
   $('#expCard').classList.toggle('hide', !IMP.expenses.length);
+  $('#mrgCard').classList.toggle('hide', !nMerge);
+  const mrgRow = (kind, i, cells) => `<tr data-m="${kind}:${i}"><td><input type="checkbox" class="msel" checked></td>${cells}</tr>`;
+  $('#mrgTable').innerHTML = '<tr><th>' + ic('check') + '</th><th class="hn">תאריך</th><th class="l">מה יקרה</th><th>סכום</th></tr>' +
+    IMP.merges.map((m, i) => mrgRow('p', i, `<td class="hn">${fdate(m.date)}</td><td class="l">${esc(m.desc.slice(0, 70))}<div class="mute">דירה ${m.apt}${m.tenant ? ' · ' + esc(m.tenant) : ''} · ${m.how === 'fill' ? 'רשום, יושלם' : 'רשום מקודם, יקושר לבנק'} (${esc(m.months.join(', '))})${m.fill && m.fill.ref ? ' · אסמכתא ' + esc(m.fill.ref) : ''}</div></td><td>${fmt(m.amount)}</td>`)).join('') +
+    IMP.expenseMerges.map((m, i) => mrgRow('e', i, `<td class="hn">${fdate(m.date)}</td><td class="l">${esc(m.desc.slice(0, 70))}<div class="mute">הוצאה קיימת${m.was.category ? ' (' + esc(m.was.category) + ')' : ''}: ${fmt2(m.was.amount)} ₪ → ${fmt2(m.amount)} ₪ לפי הבנק</div></td><td>${fmt2(m.amount)}</td>`)).join('') +
+    IMP.feeReplace.map((m, i) => mrgRow('f', i, `<td class="hn">${String(m.ym % 100).padStart(2, '0')}/${Math.floor(m.ym / 100)}</td><td class="l">שורת העמלות החודשית מהקובץ הישן (${fmt2(m.total)} ₪) תוחלף בשורות העמלה מהבנק (${fmt2(m.bank)} ₪)</td><td>${fmt2(m.total)}</td>`)).join('');
   $('#expTable').innerHTML = '<tr><th>' + ic('check') + '</th><th>תאריך</th><th class="l">תיאור בבנק</th><th>סכום</th></tr>' +
     IMP.expenses.map((x, i) => `<tr data-x="${i}"><td><input type="checkbox" class="xsel" checked></td><td>${fdate(x.date)}</td><td class="l">${esc(x.desc.slice(0, 90))}</td><td class="n">${fmt(x.amount)} ₪</td></tr>`).join('');
   $('#impTable').innerHTML = '<tr><th>' + ic('check') + '</th><th class="hn">תאריך</th><th class="l">תיאור</th><th>סכום</th><th>דירה</th><th class="l opt">חלוקה לחודשים</th><th class="opt">זכור</th></tr>' +
@@ -486,8 +494,15 @@ $('#commit').onclick = async () => {
       const x = IMP.expenses[tr.dataset.x];
       items.push({ key: x.key, refKey: x.refKey, ref: x.ref, date: x.date, desc: x.desc, amount: x.amount, expense: true });
     });
+    $$('#mrgTable tr[data-m]').forEach((tr) => {
+      if (!tr.querySelector('.msel').checked) return;
+      const [kind, i] = tr.dataset.m.split(':'); const base = (m) => ({ key: m.key, refKey: m.refKey, ref: m.ref, date: m.date, desc: m.desc, amount: m.amount });
+      if (kind === 'p') { const m = IMP.merges[i]; items.push({ ...base(m), mergePayments: m.ids }); }
+      else if (kind === 'e') { const m = IMP.expenseMerges[i]; items.push({ ...base(m), expense: true, mergeExpense: m.id }); }
+      else items.push({ replaceFees: IMP.feeReplace[i].ids });
+    });
     const r = await api('POST', '/api/import/commit', { items });
-    toast(`נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.ignored} דולגו`);
+    toast(`נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.merged || 0} רשומות הושלמו, ${(r.expensesMerged || 0) + (r.feesReplaced || 0)} הוצאות עודכנו, ${r.ignored} דולגו`);
     await preview(); updatePend();
   } catch (e) { toast(e.message); }
 };
@@ -836,16 +851,17 @@ $('#sec-tariffs').addEventListener('click', async (e) => {
 
 /* ================= HISTORY OF MONEY CHANGES (written by the database, read only) ================= */
 let HIST = [];
-const H_WHAT = { payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
+const H_WHAT = { expenses: ['הוצאה', 1], payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
 const H_PEOPLE = ['residents', 'owners', 'resident_people'];   // the rest are money
 const H_VERB = { insert: ['נוסף', 'נוספה'], update: ['שונה', 'שונתה'], delete: ['נמחק', 'נמחקה'] };
-const H_FIELD = { amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
+const H_FIELD = { descr: 'תיאור', d: 'יום', tx_key: 'שורת בנק', source: 'מקור', category: 'קטגוריה', amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
 const money = (n) => Number(n).toLocaleString('he-IL', { maximumFractionDigits: 2 });
 function histValue(k, v) {
   if (v === null || v === undefined || v === '') return '—';
   if (k === 'amount') return money(v) + ' ₪';
   if (k === 'payer') return v === 'owner' ? 'בעל הדירה' : 'הדייר';
   if (k === 'paid_on') return fdate(v);
+  if (k === 'source') return v === 'bank' ? 'בנק' : v === 'workbook' ? 'קובץ ישן' : String(v);
   if (Array.isArray(v)) return LTR(calc.ranges(v));
   return String(v);
 }
@@ -874,6 +890,7 @@ function histText(h) {
   const about = h.what === 'tariffs'
     ? `${r.apt ? `דירה ${r.apt}` : 'כל הדירות'}, ${r.amount === null ? 'חזרה לתעריף הבסיס' : money(r.amount) + ' ₪'}, מ${month(r.year, r.from_month || 1)}`
     : h.what === 'collections' ? `${r.reason || 'ללא סיבה'}, ${money(r.amount)} ₪ לדירה, ${month(r.y, r.m)}`
+      : h.what === 'expenses' ? `${r.category ? r.category + ', ' : ''}${r.descr || ''}, ${money(r.amount)} ₪, ${r.d ? r.d + ' ב' : ''}${month(r.y, r.m)}`
       : `דירה ${r.apt}, ${money(r.amount)} ₪, ${month(r.y, r.m)}`;
   const changed = h.action === 'update' ? Object.keys(H_FIELD).filter((k) => JSON.stringify((h.before || {})[k]) !== JSON.stringify((h.after || {})[k]))
     .map((k) => `${H_FIELD[k]}: ${histValue(k, h.before[k])} ← ${histValue(k, h.after[k])}`) : [];

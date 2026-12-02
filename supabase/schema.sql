@@ -277,11 +277,13 @@ create unique index if not exists expenses_tx_key on public.expenses (building_i
 create or replace function public.expenses_lock() returns trigger
 language plpgsql set search_path = public as $$
 begin
+  if current_setting('vaad.merge', true) = 'on' then return new; end if;   -- save_import completing an expense with the bank's own row
   if (to_jsonb(new) - 'comment') is distinct from (to_jsonb(old) - 'comment') then
     raise exception 'imported expense fields are locked: only the comment can change' using errcode = '42501';
   end if;
   return new;
 end $$;
+revoke all on function public.expenses_lock() from public, anon, authenticated;   -- trigger function: nobody calls it
 drop trigger if exists expenses_lock on public.expenses;
 create trigger expenses_lock before update on public.expenses for each row execute function public.expenses_lock();
 
@@ -905,19 +907,71 @@ end $$;
 --                    the payer is remembered as an alias for that apartment
 --   no apartment   : saved as a pending credit with a suggestion (save_pending_credits)
 --   expense        : a debit of the bank report becomes an expense (source 'bank', empty category and comment, all locked)
--- A bank row that is already recorded is skipped, so saving twice adds nothing. Returns {added, pending, ignored, expenses}.
+--   mergePayments : [payment ids] already recorded without this bank row (or recorded with it but incomplete): they are tied to the bank
+--                   row and completed with its date, reference and note; they must add up to the amount of the row
+--   mergeExpense  : id of an expense of the same month and the same amount (to the shekel): it takes the bank's exact amount, day and
+--                   description and its key (its category and comment stay)
+--   replaceFees   : [expense ids] of the workbook's monthly "bank fees" totals, replaced by the bank's own fee rows
+-- A bank row that is already recorded is skipped, so saving twice adds nothing. Returns {added, pending, ignored, expenses, merged, expensesMerged, feesReplaced}.
 -- Managers of the building only.
 create or replace function public.save_import(b bigint, items jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   it jsonb; k text; rk text; amt numeric; d date; ap int; tk text; a jsonb; total numeric; pend jsonb := '[]';
   added int := 0; ign int := 0; pcount int := 0; xcount int := 0;
+  ids bigint[]; c int; tot numeric; vy int; vm int; vd int; merged int := 0; xmerged int := 0; fees int := 0;
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   if jsonb_typeof(items) is distinct from 'array' then raise exception 'items must be a list'; end if;
   for it in select * from jsonb_array_elements(items) loop
+    if it ? 'replaceFees' then
+      ids := array(select x::bigint from jsonb_array_elements_text(it -> 'replaceFees') x);
+      delete from public.expenses e where e.building_id = b and e.id = any(ids) and e.category = 'עמלות בנק' and e.tx_key is null and coalesce(e.source, 'workbook') = 'workbook';
+      get diagnostics c = row_count;
+      if c <> cardinality(ids) then raise exception 'the fee rows to replace were not found'; end if;
+      fees := fees + c; continue;
+    end if;
     k := nullif(it ->> 'key', ''); rk := nullif(it ->> 'refKey', '');
     if k is null then raise exception 'each row needs a key'; end if;
+
+    -- an older record of the same payment, or a recorded one that lacks data: completed from the bank row, not added again
+    if it ? 'mergePayments' then
+      d := (it ->> 'date')::date; amt := (it ->> 'amount')::numeric;
+      ids := array(select x::bigint from jsonb_array_elements_text(it -> 'mergePayments') x);
+      select count(*), coalesce(sum(p.amount), 0) into c, tot from public.payments p where p.building_id = b and p.id = any(ids) and (p.tx_key is null or p.tx_key = k);
+      if cardinality(ids) = 0 or c <> cardinality(ids) then raise exception 'a payment to update was not found'; end if;
+      if d is null or amt is null or abs(tot - amt) > 0.01 then raise exception 'the payments to update do not add up to the bank row'; end if;
+      update public.payments p set tx_key = k, paid_on = coalesce(p.paid_on, d), ref = coalesce(nullif(p.ref, ''), left(nullif(btrim(it ->> 'ref'), ''), 60)), src = 'bank',
+             note = coalesce(nullif(p.note, ''), 'בנק: ' || left(coalesce(it ->> 'desc', ''), 60))
+       where p.building_id = b and p.id = any(ids);
+      insert into public.meta (building_id, name, value) values (b, 'bankSeen', jsonb_build_object(k, true))
+        on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(k, true);
+      if rk is not null then
+        insert into public.meta (building_id, name, value) values (b, 'refSeen', jsonb_build_object(rk, true))
+          on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(rk, true);
+      end if;
+      merged := merged + 1; continue;
+    end if;
+    -- an expense already recorded (the workbook rounds its amounts): it takes the bank's exact amount, day and description
+    if it ? 'mergeExpense' then
+      d := (it ->> 'date')::date; amt := (it ->> 'amount')::numeric;
+      if d is null or amt is null or amt <= 0 then raise exception 'each expense needs a date and a positive amount'; end if;
+      vy := extract(year from d)::int; vm := extract(month from d)::int; vd := extract(day from d)::int;
+      perform set_config('vaad.merge', 'on', true);
+      update public.expenses e set d = vd, amount = amt, descr = left(btrim(coalesce(it ->> 'desc', '')), 200), tx_key = k, source = 'bank'
+       where e.id = (it ->> 'mergeExpense')::bigint and e.building_id = b and e.tx_key is null and e.y = vy and e.m = vm and abs(e.amount - amt) < 1.5;
+      get diagnostics c = row_count;
+      perform set_config('vaad.merge', '', true);
+      if c <> 1 then raise exception 'the expense to update was not found'; end if;
+      insert into public.meta (building_id, name, value) values (b, 'bankSeen', jsonb_build_object(k, true))
+        on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(k, true);
+      if rk is not null then
+        insert into public.meta (building_id, name, value) values (b, 'refSeen', jsonb_build_object(rk, true))
+          on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(rk, true);
+      end if;
+      xmerged := xmerged + 1; continue;
+    end if;
+
     if exists (select 1 from public.meta s where s.building_id = b and s.name in ('bankSeen', 'ignored') and s.value ? k)
        or exists (select 1 from public.payments p where p.building_id = b and p.tx_key = k)
        or exists (select 1 from public.owner_payments p where p.building_id = b and p.tx_key = k)
@@ -977,7 +1031,7 @@ begin
     added := added + 1;
   end loop;
   if jsonb_array_length(pend) > 0 then pcount := public.save_pending_credits(b, pend); end if;
-  return jsonb_build_object('added', added, 'pending', pcount, 'ignored', ign, 'expenses', xcount);
+  return jsonb_build_object('added', added, 'pending', pcount, 'ignored', ign, 'expenses', xcount, 'merged', merged, 'expensesMerged', xmerged, 'feesReplaced', fees);
 end $$;
 
 -- Keep every row of an uploaded bank file, as written. A row whose key is already stored is left as it was (so a later
@@ -1469,7 +1523,7 @@ revoke all on function public.log_money() from public, anon, authenticated;
 do $$
 declare t text;
 begin
-  foreach t in array array['payments','owner_payments','tariffs','collections'] loop
+  foreach t in array array['payments','owner_payments','tariffs','collections','expenses'] loop
     execute format('drop trigger if exists log_money on public.%I', t);
     execute format('create trigger log_money after insert or update or delete on public.%I for each row execute function public.log_money()', t);
   end loop;

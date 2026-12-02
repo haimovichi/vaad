@@ -772,7 +772,21 @@ window.Vaad = (function () {
       async recentBank() { return [...(await this.bankRows())].sort((x, y) => y.date.localeCompare(x.date)).slice(0, 40); },
       async saveImport(items) {
         const d = await this.load(); const M = window.VaadLib.match; const out = { added: 0, pending: 0, ignored: 0, expenses: 0 };
+        out.merged = 0; out.expensesMerged = 0; out.feesReplaced = 0;
         for (const it of items) {
+          if (it.replaceFees) { d.expenses = d.expenses.filter((e) => !it.replaceFees.includes(e.id)); out.feesReplaced += it.replaceFees.length; continue; }
+          if (it.mergePayments) {
+            const rows = d.payments.filter((p) => it.mergePayments.includes(p.id));
+            if (rows.length !== it.mergePayments.length || Math.abs(rows.reduce((s, p) => s + p.amount, 0) - it.amount) > 0.01) throw new Error('התשלומים לעדכון לא מתאימים לסכום בבנק');
+            for (const p of rows) { p.txKey = it.key; p.date = p.date || it.date; p.ref = p.ref || it.ref || undefined; p.src = 'bank'; p.note = p.note || `בנק: ${it.desc.slice(0, 60)}`; }
+            d.bankSeen[it.key] = true; if (it.refKey) d.refSeen[it.refKey] = true; out.merged++; continue;
+          }
+          if (it.mergeExpense) {
+            const e = d.expenses.find((x) => x.id === it.mergeExpense); const [y, mo, dd] = it.date.split('-').map(Number);
+            if (!e || e.txKey || e.y !== y || e.m !== mo || Math.abs(e.amount - it.amount) >= 1.5) throw new Error('ההוצאה לעדכון לא נמצאה');
+            Object.assign(e, { d: dd, amount: it.amount, desc: it.desc.slice(0, 200), txKey: it.key, source: 'bank' });
+            d.bankSeen[it.key] = true; if (it.refKey) d.refSeen[it.refKey] = true; out.expensesMerged++; continue;
+          }
           if (d.bankSeen[it.key] || d.ignored[it.key] || (it.refKey && d.refSeen[it.refKey]) || d.payments.some((p) => p.txKey === it.key) || d.pending.some((p) => p.txKey === it.key) || d.expenses.some((e) => e.txKey === it.key)) continue;
           if (it.ignore) { d.ignored[it.key] = true; out.ignored++; continue; }
           if (it.expense) {
