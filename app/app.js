@@ -283,8 +283,13 @@ function detailPanel(r) {
 }
 // recording a payment for one apartment (the apartment's open panel only shows a button): month, amount, method and date in a dialog
 const PAYROW = {};   // apartment key -> the months and the suggested month and amount of its panel
-function addPaymentDialog(key) {
-  const c = PAYROW[key]; if (!c) return Promise.resolve(null);
+async function addPaymentDialog(key) {
+  const c = PAYROW[key]; if (!c) return null;
+  // who may hold cash: the committee of the building, and whoever is signed in when they manage it (a manager)
+  let holders = [];
+  try { holders = (await api('GET', '/api/members')).filter((m) => m.role === 'committee' && m.email).map((m) => ({ v: m.email.toLowerCase(), t: m.name || m.email })); } catch (e) { holders = []; }
+  const me = String(ME.email || '').toLowerCase();
+  if (STAFF && me && !holders.some((h) => h.v === me)) holders.unshift({ v: me, t: 'אני' });
   return Vaad.form({
     title: 'הוספת תשלום',
     ok: 'הוסף תשלום',
@@ -293,8 +298,9 @@ function addPaymentDialog(key) {
       { k: 'amount', label: 'סכום ₪', type: 'number', width: 100, value: c.sugg, row: 'for' },
       { k: 'method', label: 'אמצעי תשלום', type: 'select', options: ['מזומן', 'שיק', 'העברה בנקאית', 'הוראת קבע'].map((t) => ({ v: t, t })), row: 'how' },
       { k: 'date', label: 'תאריך', type: 'date', value: new Date().toLocaleDateString('en-CA'), row: 'how' },
+      { k: 'heldBy', label: 'התקבל אצל', type: 'select', options: [{ v: '', t: 'הופקד כבר בחשבון הבניין' }, ...holders], value: holders.some((h) => h.v === me) ? me : '', show: (v) => v.method === 'מזומן' },
     ],
-    onSubmit: (v) => api('POST', '/api/payment', { key, y: year, m: +v.m, amount: v.amount, method: v.method, date: v.date || null }),
+    onSubmit: (v) => api('POST', '/api/payment', { key, y: year, m: +v.m, amount: v.amount, method: v.method, date: v.date || null, heldBy: v.method === 'מזומן' ? v.heldBy || null : null }),
   });
 }
 const idOf = (r) => r.key || (r.apt + '|' + (r.tag || ''));
@@ -464,14 +470,36 @@ function renderImp() {
     <td class="hn">${it.date.split('-').reverse().join('/')}</td>
     <td class="l">${esc(it.desc.slice(0, 70))}<div class="nw mute">${it.date.split('-').reverse().join('/')}</div><div class="mute">${esc(it.how)}${it.sure ? '' : ' — ימתין לאישור הוועד' + (it.how.includes('חיוב בעלים') ? ' · לתשלום של בעל הדירה השאירו בלי דירה ואשרו אחר כך' : '') + (it.suggest ? ` · הצעה: דירה ${it.suggest}` : '') + (it.candidates.length ? ` · דירות אפשריות: ${it.candidates.join(', ')}` : '')}</div></td>
     <td>${fmt(it.amount)}</td>
-    <td><select class="apt"><option value="">—</option><option value="ignore">התעלם</option>${IMP.apartments.map((a) => `<option ${a == it.apt ? 'selected' : ''}>${a}</option>`).join('')}</select><div class="mute who2">${esc(it.tenant || '')}</div></td>
+    <td><select class="apt"><option value="">—</option><option value="ignore">התעלם</option><option value="split"${it.splits ? ' selected' : ''}>פיצול בין דירות</option>${it.cash ? `<option value="cash"${it.mode === 'cash' ? ' selected' : ''}>קשר למזומן שנרשם (דירות ${it.cash.apts.join(', ')})</option>` : ''}${IMP.apartments.map((a) => `<option ${a == it.apt ? 'selected' : ''}>${a}</option>`).join('')}</select><input class="spl${it.splits ? '' : ' hide'}" style="width:170px;margin-top:4px" placeholder="3:570, 5:570" value="${it.splits ? it.splits.map((s) => s.apt + ':' + s.amount).join(', ') : ''}" dir="ltr"><div class="mute who2">${esc(it.mode === 'cash' ? 'מקושר לתשלומי המזומן' : it.splits ? it.splits.map((s) => s.apt + ': ' + (s.tenant || '')).join(' · ') : it.tenant || '')}</div></td>
     <td class="l opt"><input class="al" style="width:230px" value="${allocText(it.allocations)}"></td>
     <td class="opt"><input type="checkbox" class="learn" title="זכור את הקישור הזה לפעם הבאה"></td></tr>`).join('');
 }
 $('#impTable').onchange = async (e) => {
   const tr = e.target.closest('tr'); if (!tr || !tr.dataset.i) return; const it = IMP.items[tr.dataset.i];
+  if (e.target.classList.contains('spl')) {   // a credit shared by several apartments: "3:570, 5:570"
+    try {
+      const parts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const m = /^(\d{1,3})\s*:\s*(\d+(?:\.\d+)?)$/.exec(s); if (!m) throw new Error('פורמט: 3:570, 5:570'); return { apt: +m[1], amount: +m[2] }; });
+      if (!parts.length) throw new Error('כתבו דירה:סכום');
+      if (Math.abs(parts.reduce((a, x) => a + x.amount, 0) - it.amount) > 0.005) throw new Error(`הסכומים צריכים להיות ${it.amount} ₪ בסך הכל`);
+      if (new Set(parts.map((p) => p.apt)).size !== parts.length) throw new Error('דירה מופיעה פעמיים');
+      const out = [];
+      for (const p of parts) { const r = await api('GET', `/api/allocate?apt=${p.apt}&amount=${p.amount}&date=${it.date}`); out.push({ apt: p.apt, amount: p.amount, tenancy: r.key, tenant: r.tenant, allocations: r.allocations }); }
+      it.splits = out; tr.querySelector('.who2').textContent = out.map((s) => s.apt + ': ' + (s.tenant || '') + ' (' + allocText(s.allocations) + ')').join(' · ');
+      tr.querySelector('.sel').checked = true;
+    } catch (err) { it.splits = null; tr.querySelector('.sel').checked = false; toast(err.message); }
+    return;
+  }
   if (e.target.classList.contains('apt')) {
-    const v = e.target.value; it.apt = v && v !== 'ignore' ? +v : null; it.ignore = v === 'ignore';
+    const v = e.target.value; it.mode = v === 'cash' ? 'cash' : ''; it.splits = null;
+    tr.querySelector('.spl').classList.toggle('hide', v !== 'split');
+    if (v === 'split' || v === 'cash') {
+      it.apt = null; it.ignore = false; it.tenancy = null; it.allocations = []; tr.querySelector('.al').value = '';
+      tr.querySelector('.who2').textContent = v === 'cash' ? 'מקושר לתשלומי המזומן' : 'כתבו דירה:סכום, מופרד בפסיקים';
+      tr.querySelector('.sel').checked = v === 'cash'; tr.querySelector('.learn').checked = false;
+      if (v === 'split') tr.querySelector('.spl').focus();
+      return;
+    }
+    it.apt = v && v !== 'ignore' ? +v : null; it.ignore = v === 'ignore';
     if (it.apt) {
       const r = await api('GET', `/api/allocate?apt=${it.apt}&amount=${it.amount}&date=${it.date}`);
       it.tenancy = r.key; it.tenant = r.tenant; it.allocations = r.allocations; tr.querySelector('.al').value = allocText(it.allocations); tr.querySelector('.who2').textContent = r.tenant;
@@ -486,6 +514,8 @@ $('#commit').onclick = async () => {
       if (!tr.querySelector('.sel').checked) return;
       const it = IMP.items[tr.dataset.i];
       if (it.ignore) { items.push({ key: it.key, ignore: true }); return; }
+      if (it.mode === 'cash' && it.cash) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, mergePayments: it.cash.ids }); return; }
+      if (it.splits) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, splits: it.splits.map((s) => ({ apt: s.apt, allocations: s.allocations })) }); return; }
       if (!it.apt) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey }); return; }   // no apartment: waits for approval
       items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, apt: it.apt, allocations: parseAlloc(tr.querySelector('.al').value), learn: tr.querySelector('.learn').checked });
     });
@@ -537,7 +567,21 @@ const pendApt = (it) => { const m = /^הצעה: דירה (\d+)/.exec(it.autoComm
 const pendOf = (r) => DB.pending.find((p) => p.txKey === r.key);
 const refKeyOf = (r) => { const n = parseInt(r.ref, 10); return isNaN(n) ? null : `${r.date.slice(0, 4)}|${n}`; };
 const B_KIND = { payment: 'נרשמה כתשלום', pending: 'ממתינה לאישור', expense: 'נרשמה כהוצאה', ignored: 'דולגה', earlier: 'נרשמה קודם (אקסל)', cancelled: 'שיק שהופקד ובוטל', none: 'עוד לא יובאה' };
+// cash that tenants gave a committee member or the manager, not yet seen in a bank file: who holds it, how much, since when
+function renderCash() {
+  const rows = (DB ? DB.payments : []).filter((p) => p.heldBy && !p.txKey && p.method === 'מזומן');
+  $('#cashCard').classList.toggle('hide', !rows.length);
+  if (!rows.length) return;
+  const days = (p) => Math.max(0, Math.floor((Date.now() - (p.date ? new Date(p.date + 'T12:00:00') : new Date(p.y, p.m - 1, 1)).getTime()) / 864e5));
+  const by = new Map(); for (const p of rows) { if (!by.has(p.heldBy)) by.set(p.heldBy, []); by.get(p.heldBy).push(p); }
+  const total = rows.reduce((s, p) => s + p.amount, 0);
+  $('#cashTable').innerHTML = '<tr><th class="l">אצל מי</th><th>דירה</th><th>חודש</th><th>סכום</th><th>ימים</th></tr>' +
+    [...by.entries()].map(([who, ps]) => `<tr class="tot"><td class="l" colspan="3"><bdi>${esc(who)}</bdi></td><td class="n">${fmt(ps.reduce((s, p) => s + p.amount, 0))} ₪</td><td></td></tr>` +
+      ps.sort((a, b) => days(b) - days(a)).map((p) => `<tr><td></td><td>${p.apt}</td><td>${p.m}/${p.y}</td><td class="n">${fmt(p.amount)} ₪</td><td>${days(p)}</td></tr>`).join('')).join('') +
+    `<tr class="tot"><td class="l" colspan="3">סה״כ</td><td class="n">${fmt(total)} ₪</td><td></td></tr>`;
+}
 async function loadBank() {
+  renderCash();
   bList = await api('GET', '/api/bank');
   refreshBankInfo().then((i) => { $('#bBal').innerHTML = balLine(i); });
   const years = [...new Set(bList.map((r) => +r.date.slice(0, 4)))].sort((a, b) => b - a);
@@ -854,7 +898,7 @@ let HIST = [];
 const H_WHAT = { expenses: ['הוצאה', 1], payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
 const H_PEOPLE = ['residents', 'owners', 'resident_people'];   // the rest are money
 const H_VERB = { insert: ['נוסף', 'נוספה'], update: ['שונה', 'שונתה'], delete: ['נמחק', 'נמחקה'] };
-const H_FIELD = { descr: 'תיאור', d: 'יום', tx_key: 'שורת בנק', source: 'מקור', category: 'קטגוריה', amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
+const H_FIELD = { held_by: 'התקבל אצל', descr: 'תיאור', d: 'יום', tx_key: 'שורת בנק', source: 'מקור', category: 'קטגוריה', amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
 const money = (n) => Number(n).toLocaleString('he-IL', { maximumFractionDigits: 2 });
 function histValue(k, v) {
   if (v === null || v === undefined || v === '') return '—';

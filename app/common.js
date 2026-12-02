@@ -263,9 +263,9 @@ window.Vaad = (function () {
 
   /* ---------- Supabase row mapping ---------- */
   const num = (v) => (v === null || v === undefined ? v : Number(v));
-  const fromPayment = (r) => ({ id: r.id, key: r.key, apt: r.apt, y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on, note: r.note || '', ref: r.ref || undefined, src: r.src, txKey: r.tx_key || undefined });
+  const fromPayment = (r) => ({ id: r.id, key: r.key, apt: r.apt, y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on, note: r.note || '', ref: r.ref || undefined, src: r.src, txKey: r.tx_key || undefined, heldBy: r.held_by || undefined });
   const fromPending = (r) => ({ id: r.id, y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on, note: r.note || '', ref: r.ref || undefined, txKey: r.tx_key || undefined, payer: r.payer || '', autoComment: r.auto_comment || '' });
-  const toPayment = (p) => ({ key: p.key, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note, ref: p.ref || null, src: p.src, tx_key: p.txKey || null });
+  const toPayment = (p) => ({ key: p.key, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note, ref: p.ref || null, src: p.src, tx_key: p.txKey || null, held_by: p.heldBy || null });
   // People live in the users table; tenancies and owners point at them. The app keeps its flat shape (first, last, phone1...).
   const fullName = (u) => [u && u.first_name, u && u.last_name].filter(Boolean).join(' ');
   const acctText = (accts, uid) => ((accts && accts.get(uid)) || []).map((x) => x.account).join(', ');   // a person's accounts as one list: "111, 222"
@@ -794,6 +794,15 @@ window.Vaad = (function () {
             d.expenses.push({ id: nextId++, y, m: mo, d: dd, category: '', desc: it.desc.slice(0, 200), amount: it.amount, method: 'העברה בנקאית', note: '', comment: '', source: 'bank', txKey: it.key });
             d.bankSeen[it.key] = true; if (it.refKey) d.refSeen[it.refKey] = true;
             out.expenses++; continue;
+          }
+          if (it.splits && it.splits.length) {
+            const sum = it.splits.reduce((s, sp) => s + sp.allocations.reduce((a, x) => a + x.amount, 0), 0);
+            if (Math.abs(sum - it.amount) > 0.01) throw new Error('החלוקה בין הדירות לא מתאימה לסכום');
+            for (const sp of it.splits) {
+              const r = M.allocateFor(d, +sp.apt, 1, it.date); if (!r) throw new Error('לדירה אין רשומת דייר');
+              for (const a of sp.allocations) d.payments.push({ id: nextId++, key: r.key, apt: +sp.apt, y: a.y, m: a.m, amount: a.amount, method: 'העברה בנקאית', date: it.date, note: `בנק: ${it.desc.slice(0, 60)}`, ref: it.ref, src: 'bank', txKey: it.key });
+            }
+            d.bankSeen[it.key] = true; if (it.refKey) d.refSeen[it.refKey] = true; out.added++; continue;
           }
           if (it.apt) {
             const total = it.allocations.reduce((a, x) => a + x.amount, 0);

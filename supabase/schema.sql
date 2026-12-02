@@ -228,6 +228,11 @@ create table if not exists public.payments (
   method text, paid_on date, note text, ref text, src text, tx_key text
 );
 create index if not exists payments_key_idx on public.payments(building_id, key);
+-- A cash payment is received by a committee member or the buildings manager, who later deposits it in his own account and transfers it to the
+-- building's: held_by is the login email of whoever holds it. A payment with a held_by and no bank row (tx_key) is cash not yet in the building's account.
+alter table public.payments add column if not exists held_by text;
+alter table public.payments drop constraint if exists payments_held_by_chk;
+alter table public.payments add  constraint payments_held_by_chk check (held_by is null or held_by = lower(held_by));
 
 -- Bank credits that wait for the committee's decision: not payments yet. They belong to no apartment and no
 -- tenancy, count toward nobody's balance, and carry the system's suggestion in auto_comment. Approving one
@@ -658,6 +663,25 @@ begin
   return query select null::int, 'לא זוהה'::text, false, '{}'::int[];
 end $$;
 
+-- The committee member or buildings manager of building b whom a bank description names: by bank account number, or by first and last name.
+-- Their transfers may carry other people's money (cash a tenant gave them). Returns the login email, or null. Internal helper.
+create or replace function public.collector_of(b bigint, descr text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare acc text; txt text; em text;
+begin
+  acc := regexp_replace(regexp_replace(substring(coalesce(descr, '') from '\d{2,3}-\d{3}-\d{4}-(\d{5,9})'), '\D', '', 'g'), '^0+', '');
+  txt := btrim(regexp_replace(regexp_replace(coalesce(descr, ''), '["''׳״]', '', 'g'), '\s+', ' ', 'g'));
+  select lower(u.email) into em from public.users u
+   where u.email is not null
+     and (exists (select 1 from public.members m where m.building_id = b and m.user_id = u.id and m.role = 'committee')
+          or exists (select 1 from public.manager_buildings mb where mb.building_id = b and lower(mb.email) = lower(u.email)))
+     and ((acc is not null and length(acc) >= 5 and exists (select 1 from public.bank_accounts ba where ba.user_id = u.id and regexp_replace(regexp_replace(ba.account, '\D', '', 'g'), '^0+', '') = acc))
+          or (length(btrim(coalesce(u.last_name, ''))) >= 3 and btrim(coalesce(u.first_name, '')) <> ''
+              and position(btrim(u.last_name) in txt) > 0 and position(btrim(u.first_name) in txt) > 0))
+   order by u.id limit 1;
+  return em;
+end $$;
+
 -- ---------- splitting a credit over months (same rules as allocate() in lib/match.js) ----------
 -- The separate owner charges of building b and what was paid on each. Same rules as ownerCharges() in lib/calc.js.
 create or replace function public.owner_charges(b bigint) returns table (collection_id bigint, apt int, y int, m int, amount numeric, paid numeric)
@@ -871,6 +895,7 @@ create or replace function public.propose_credits(b bigint, credits jsonb) retur
 language plpgsql stable security definer set search_path = public as $$
 declare
   c jsonb; res jsonb := '[]'; pool jsonb := '{}'; m record; ap int; d date; amt numeric; tk text; parts jsonb; how text; sure boolean; cands int[]; owing int[];
+  col text; standing boolean;
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   if jsonb_typeof(credits) is distinct from 'array' then raise exception 'credits must be a list'; end if;
@@ -878,7 +903,10 @@ begin
   for c in select * from jsonb_array_elements(credits) loop
     d := (c ->> 'date')::date; amt := (c ->> 'amount')::numeric;
     if d is null or amt is null or amt <= 0 then raise exception 'each credit needs a date and a positive amount'; end if;
-    ap := nullif(c ->> 'apt', '')::int;
+    ap := nullif(c ->> 'apt', '')::int; col := null;
+    -- a standing order (הוק) is the person's own payment; any other transfer from a committee member or the manager may carry other people's cash
+    standing := regexp_replace(coalesce(c ->> 'desc', ''), '["''׳״]', '', 'g') ~ '(^|\s)(הוק|הוראת קבע)(\s|$)';
+    if ap is null and not standing then col := public.collector_of(b, coalesce(c ->> 'desc', '')); end if;
     if ap is not null then how := 'נבחרה ידנית'; sure := true; cands := '{}';
     else
       select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''));
@@ -895,7 +923,7 @@ begin
       end if;
     end if;
     res := res || jsonb_build_array(jsonb_build_object('key', c ->> 'key', 'apt', ap, 'how', how, 'sure', sure,
-             'candidates', to_jsonb(cands), 'tenancy', tk, 'allocations', parts));
+             'candidates', to_jsonb(cands), 'tenancy', tk, 'allocations', parts, 'collector', col, 'standing', standing));
   end loop;
   return res;
 end $$;
@@ -907,6 +935,8 @@ end $$;
 --                    the payer is remembered as an alias for that apartment
 --   no apartment   : saved as a pending credit with a suggestion (save_pending_credits)
 --   expense        : a debit of the bank report becomes an expense (source 'bank', empty category and comment, all locked)
+--   splits        : [{apt, allocations: [{y, m, amount}]}] a credit shared by several apartments (cash a tenant gave a committee member, paid
+--                   in one transfer): every apartment gets its own payments, all tied to the same bank row; together they add up to the amount
 --   mergePayments : [payment ids] already recorded without this bank row (or recorded with it but incomplete): they are tied to the bank
 --                   row and completed with its date, reference and note; they must add up to the amount of the row
 --   mergeExpense  : id of an expense of the same month and the same amount (to the shekel): it takes the bank's exact amount, day and
@@ -917,7 +947,7 @@ end $$;
 create or replace function public.save_import(b bigint, items jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  it jsonb; k text; rk text; amt numeric; d date; ap int; tk text; a jsonb; total numeric; pend jsonb := '[]';
+  it jsonb; k text; rk text; amt numeric; d date; ap int; tk text; a jsonb; sp jsonb; total numeric; pend jsonb := '[]';
   added int := 0; ign int := 0; pcount int := 0; xcount int := 0;
   ids bigint[]; c int; tot numeric; vy int; vm int; vd int; merged int := 0; xmerged int := 0; fees int := 0;
 begin
@@ -999,6 +1029,33 @@ begin
           on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(rk, true);
       end if;
       xcount := xcount + 1; continue;
+    end if;
+
+    if jsonb_typeof(it -> 'splits') = 'array' and jsonb_array_length(it -> 'splits') > 0 then
+      d := (it ->> 'date')::date; amt := (it ->> 'amount')::numeric;
+      if d is null or amt is null or amt <= 0 then raise exception 'each credit needs a date and a positive amount'; end if;
+      select coalesce(sum((x ->> 'amount')::numeric), 0) into total from jsonb_array_elements(it -> 'splits') spl, jsonb_array_elements(spl -> 'allocations') x;
+      if abs(total - amt) > 0.01 then raise exception 'the split over apartments does not match the amount (%)', k; end if;
+      for sp in select * from jsonb_array_elements(it -> 'splits') loop
+        ap := (sp ->> 'apt')::int;
+        if not exists (select 1 from public.apartments x where x.building_id = b and x.apt = ap) then raise exception 'no such apartment'; end if;
+        select ty.key into tk from public.tenancy_at(b, ap, extract(year from d)::int * 12 + extract(month from d)::int - 1) ty;
+        if tk is null then raise exception 'the apartment has no tenant record'; end if;
+        if jsonb_typeof(sp -> 'allocations') is distinct from 'array' or jsonb_array_length(sp -> 'allocations') = 0 then raise exception 'missing split over months'; end if;
+        for a in select * from jsonb_array_elements(sp -> 'allocations') loop
+          if (a ->> 'm')::int not between 1 and 12 or (a ->> 'y')::int not between 2000 and 2100 or (a ->> 'amount')::numeric <= 0 then raise exception 'bad month in the split'; end if;
+          insert into public.payments (building_id, key, apt, y, m, amount, method, paid_on, note, ref, src, tx_key)
+          values (b, tk, ap, (a ->> 'y')::int, (a ->> 'm')::int, (a ->> 'amount')::numeric, 'העברה בנקאית', d,
+                  'בנק: ' || left(coalesce(it ->> 'desc', ''), 60), nullif(it ->> 'ref', ''), 'bank', k);
+        end loop;
+      end loop;
+      insert into public.meta (building_id, name, value) values (b, 'bankSeen', jsonb_build_object(k, true))
+        on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(k, true);
+      if rk is not null then
+        insert into public.meta (building_id, name, value) values (b, 'refSeen', jsonb_build_object(rk, true))
+          on conflict (building_id, name) do update set value = public.meta.value || jsonb_build_object(rk, true);
+      end if;
+      added := added + 1; continue;
     end if;
 
     ap := nullif(it ->> 'apt', '')::int;
@@ -1689,6 +1746,7 @@ begin
 end $$;
 revoke all on function public.tariff_due(bigint, int, int, int) from public, anon, authenticated;   -- internal helpers
 revoke all on function public.building_start(bigint) from public, anon, authenticated;
+revoke all on function public.collector_of(bigint, text) from public, anon, authenticated;
 revoke all on function public.my_periods(bigint) from public, anon, authenticated;
 revoke all on function public.owner_lives(bigint, int, int) from public, anon, authenticated;
 revoke all on function public.owner_charges(bigint) from public, anon, authenticated;
