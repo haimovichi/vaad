@@ -1675,6 +1675,19 @@ begin
   end loop;
 end $$;
 
+-- the people tables (tenancies, ownerships, household) change only through the checked functions above (add_tenancy, edit_tenancy,
+-- end_owner ...: dates must not overlap, a person must be one the caller may use, every change is written to the history) or by the
+-- super user. A restrictive policy closes the direct way: a committee member or manager cannot write these rows with a plain request.
+-- The functions run with the owner's rights and are not affected.
+do $$
+declare t text;
+begin
+  foreach t in array array['residents','resident_people','owners'] loop
+    execute format($p$create policy super_direct_add on public.%I as restrictive for insert to authenticated with check (public.is_super())$p$, t);
+    execute format($p$create policy super_direct_edit on public.%I as restrictive for update to authenticated using (public.is_super()) with check (public.is_super())$p$, t);
+  end loop;
+end $$;
+
 -- expenses come from the workbook migration and the bank report (loaded in the SQL editor), never from the app: whoever
 -- manages the building reads them and writes the comment; nobody (the super user included) adds or deletes them, or changes
 -- anything but the comment, through the app
@@ -1716,9 +1729,26 @@ create or replace function public.user_is_super(uid bigint) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.users u join public.super_users s on s.email = u.email where u.id = uid)
 $$;
+revoke all on function public.user_is_super(bigint) from public, anon;   -- the policies below run it as the logged-in user; a visitor has no use for it
+grant execute on function public.user_is_super(bigint) to authenticated;
 drop policy if exists hide_super on public.users;
 create policy hide_super on public.users as restrictive for select to authenticated
   using (public.is_super() or email = public.me() or not public.user_is_super(id));
+
+-- agreement to the terms of use and the privacy policy (app/terms.html, app/privacy.html): one row per person and version of the
+-- texts. A new version of the texts is a new number in common.js (TERMS_VERSION); everyone is asked again. A person records only
+-- their own agreement and cannot change or remove it; the super user reads them all.
+create table if not exists public.consents (
+  email       text        not null,
+  version     int         not null,
+  accepted_at timestamptz not null default now(),
+  primary key (email, version)
+);
+alter table public.consents enable row level security;
+revoke all on public.consents from anon;
+create policy own_read  on public.consents for select to authenticated using (email = public.me() or public.is_super());
+create policy own_add   on public.consents for insert to authenticated with check (email = public.me());
+grant select, insert on public.consents to authenticated;
 
 -- bank accounts follow the person: only the super user reads them all (each person reads their own);
 -- only the super user writes them

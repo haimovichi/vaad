@@ -627,12 +627,27 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
       ['a household member by email', "select public.add_household_member(1, '9-a', 'x', 'y', null, 'c2@x.com')"],
     ]) {
       const got = String(await run('', 'c1@x.com', (q) => q(sql)));
-      report(got.includes('belongs to another building'), 'committee1', 'another building\'s person: ' + what, 'refused', got.includes('belongs to another building') ? 'refused' : got);
+      // a plain update of the people rows is now closed to everyone but the super user: the row is simply not visible to it, so nothing happens (no error)
+      const refused = got.includes('belongs to another building') || (what === 'a second person' && got === '');
+      report(refused, 'committee1', 'another building\'s person: ' + what, 'refused', refused ? 'refused' : got);
     }
     const linked = async (email, b, who) => { const r = await run('', email, (q) => q("insert into members(building_id,user_id,role,apt) values (" + b + "," + who + ",'tenant',9) returning 1")); return Array.isArray(r) ? r.length : r; };
     is('committee1', 'links a person who belongs to no building', 1, await linked('c1@x.com', 1, "t_uid('n@x.com')"));
     is('manager12', 'links a person between buildings they manage', 1, await linked('m12@x.com', 1, "t_pid('050-3')"));
     is('super', 'connects a person to a second building', 1, await linked('super@x.com', 1, other));
+
+    // the people tables change only through the checked functions, or by the super user: a plain request from the staff changes nothing
+    for (const [who, email] of [['committee1', 'c1@x.com'], ['manager12', 'm12@x.com']]) {
+      const upd = await run('', email, async (q) => (await q("update residents set entry_year = 1999 where building_id = 1 and key = '9-a' returning 1")).length);
+      is(who, 'cannot change a tenancy with a plain update', 0, upd);
+      const updO = await run('', email, async (q) => (await q("update owners set entry_year = 1999 where building_id = 1 returning 1")).length);
+      is(who, 'cannot change an ownership with a plain update', 0, updO);
+      const ins = String(await run('', email, (q) => q("insert into owners(building_id,apt,user_id) values (1,9,(select id from users where email = '" + email + "'))")));
+      report(ins.includes('row-level security') || ins.toLowerCase().includes('violates'), who, 'cannot add an ownership with a plain insert', 'refused', ins);
+      is(who, 'still changes a tenancy through the checked function', 1, await run('', email, async (q) => { await q("select public.edit_tenancy(1, '9-a', 9, 'שוכר', 2025, 1)"); return 1; }));
+    }
+    is('super', 'may still change a tenancy directly', 1, await run('', 'super@x.com', async (q) => (await q("update residents set entry_year = entry_year where building_id = 1 and key = '9-a' returning 1")).length));
+    is('visitor', 'cannot call user_is_super', 'ERR', await (async () => { await db.exec('set role anon'); try { await db.query('select public.user_is_super(1)'); return 'ran'; } catch (e) { return 'ERR'; } finally { await db.exec('reset role'); } })());
   }
 
   // removing records directly: the super user only

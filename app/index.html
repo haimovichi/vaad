@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://naunkismydtxhcluarii.supabase.co wss://naunkismydtxhcluarii.supabase.co https://data.gov.il; base-uri 'none'; form-action 'self'">
 <title>ועד הבית — כניסה</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1b2430;--mute:#6b7685;--line:#e3e7ec;--acc:#2563eb}
@@ -18,6 +19,10 @@ button.g{background:none;color:var(--mute);border:1px solid var(--line)}
 .msg{margin-top:12px;font-size:14px}
 .err{color:#d64545}
 .hide{display:none}
+.ic{width:1.15em;height:1.15em;vertical-align:-.22em;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.chk{display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:15px}
+.chk input{width:auto;margin-top:5px}
+form a{color:var(--acc)}
 </style>
 </head>
 <body>
@@ -34,35 +39,18 @@ button.g{background:none;color:var(--mute);border:1px solid var(--line)}
     <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="קוד מהאימייל" required>
     <button>כניסה עם קוד</button><button type="button" class="g" id="again">שלחו שוב</button></form>
 
+  <form id="consent" class="hide"><p>לפני שממשיכים: קראו את <a href="terms.html" target="_blank" rel="noopener">תנאי השימוש</a> ואת <a href="privacy.html" target="_blank" rel="noopener">מדיניות הפרטיות</a>.</p>
+    <label class="chk"><input type="checkbox" id="agree" required> קראתי ואני מסכים/ה לתנאי השימוש ולמדיניות הפרטיות</label>
+    <button>המשך</button><button type="button" class="g" id="decline">התנתקות</button></form>
+
   <div id="pick" class="hide"><p>לאיזה בניין להיכנס?</p><div id="pickList"></div></div>
 
   <div id="noaccess" class="hide"><p>הכתובת <b id="naEmail" dir="ltr"></b> לא רשומה. בקשו מהוועד להוסיף אתכם ורעננו.</p><button class="g" id="out">התנתקות</button></div>
   <div id="error" class="msg err"></div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
 <script src="config.js"></script>
 <script src="common.js"></script>
-<script>
-const $=s=>document.querySelector(s);
-const show=id=>{for(const x of ['loading','login','sent','noaccess','pick'])$('#'+x).classList.toggle('hide',x!==id)};
-(async()=>{
-  try{
-    const me=await Vaad.whoami();
-    if(!me){show('login');return}
-    if(me.isSuper&&!me.building)return Vaad.go('platform.html');
-    if(me.memberships.length>1&&!me.building){$('#pickList').innerHTML=me.memberships.map(m=>`<button class="g" data-b="${m.id}">${m.name}<br><small>${m.roles.map(r=>Vaad.ROLE_LABEL[r]).join(', ')}</small></button>`).join('');show('pick');return}
-    // the super user lands on the page of all buildings unless he already opened one in this session; everyone else on his building
-    if(me.building)return Vaad.go('app.html');
-    $('#naEmail').textContent=me.email;show('noaccess');
-  }catch(e){show('login');$('#error').textContent=e.message}
-})();
-$('#login').onsubmit=async e=>{e.preventDefault();$('#error').textContent='';
-  try{await Vaad.signIn($('#email').value.trim());$('#sentTo').textContent=$('#email').value.trim();show('sent')}catch(err){$('#error').textContent=err.message}};
-$('#sent').onsubmit=async e=>{e.preventDefault();$('#error').textContent='';
-  try{await Vaad.verifyCode($('#email').value.trim(),$('#code').value.trim());location.reload()}catch(err){$('#error').textContent='הקוד שגוי או שפג תוקפו. בקשו קוד חדש.'}};
-$('#pickList').onclick=e=>{const b=e.target.closest('[data-b]')?.dataset.b;if(b){Vaad.choose(b);location.reload()}};
-$('#again').onclick=()=>show('login');
-$('#out').onclick=()=>Vaad.signOut();
-</script>
+<script src="index.js"></script>
 </body>
 </html>

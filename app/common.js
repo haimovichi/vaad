@@ -71,10 +71,12 @@ window.Vaad = (function () {
     multi: { rows: [{ building_id: 1, role: 'committee', apt: null }, { building_id: 1, role: 'tenant', apt: 8 }, { building_id: 1, role: 'apt_owner', apt: 16 }] },
   };
 
+  // the version of the terms of use and the privacy policy (app/terms.html, app/privacy.html) people agree to; raise it when the texts change
+  const TERMS_VERSION = 1;
   async function whoami() {
     if (demo) {
       const d = DEMOS[demo] || DEMOS.committee;
-      return meFor({ email: `${demo}@demo.com`, isSuper: !!d.isSuper, isManager: !!d.isManager, managerOf: d.managerOf || [], rows: d.rows, buildings: [{ id: 1, name: 'בניין לדוגמה' }] });
+      return { ...meFor({ email: `${demo}@demo.com`, isSuper: !!d.isSuper, isManager: !!d.isManager, managerOf: d.managerOf || [], rows: d.rows, buildings: [{ id: 1, name: 'בניין לדוגמה' }] }), consented: true };
     }
     const { data: { session } } = await client().auth.getSession();
     if (!session) return null;
@@ -90,7 +92,18 @@ window.Vaad = (function () {
       c.from('buildings').select('id, name').order('id'),
     ]);
     for (const r of [mem, sup, mgr, mb, blds]) if (r.error) throw new Error(heb(r.error.message));
-    return meFor({ email, isSuper: sup.data === true, isManager: !!mgr.data, managerOf: (mb.data || []).map((x) => x.building_id), rows: mem.data || [], buildings: blds.data || [] });
+    const who = meFor({ email, isSuper: sup.data === true, isManager: !!mgr.data, managerOf: (mb.data || []).map((x) => x.building_id), rows: mem.data || [], buildings: blds.data || [] });
+    const agreed = await c.from('consents').select('version').eq('email', email).eq('version', TERMS_VERSION).maybeSingle();
+    if (agreed.error) throw new Error(heb(agreed.error.message));
+    who.consented = !!agreed.data;
+    return who;
+  }
+  // the person agrees to the current texts (their own row, once per version)
+  async function acceptTerms() {
+    const { data: { session } } = await client().auth.getSession();
+    if (!session) throw new Error('צריך להתחבר מחדש');
+    const { error } = await client().from('consents').upsert({ email: session.user.email.toLowerCase(), version: TERMS_VERSION }, { onConflict: 'email,version', ignoreDuplicates: true });
+    if (error) throw new Error(heb(error.message));
   }
   // fill a <select> with the person's buildings (stays hidden when there is only one)
   // In-page question: ask({ text, ok, cancel, input }) -> true / the typed text (with input) / null when cancelled.
@@ -850,7 +863,7 @@ window.Vaad = (function () {
   }
 
   const store = (building, me) => (demo ? demoStore(building, me) : supabaseStore(building));
-  return { ic, demo, keep, client, whoami, addressPicker, buildMe, ask, form, choose, setViewAs, VIEW_LABEL, verifyCode, signIn, signOut, go, store, perms, ROLE_LABEL };
+  return { ic, demo, keep, client, whoami, acceptTerms, TERMS_VERSION, addressPicker, buildMe, ask, form, choose, setViewAs, VIEW_LABEL, verifyCode, signIn, signOut, go, store, perms, ROLE_LABEL };
 })();
 
 // Text cells (td.l) align by their language: Hebrew to the right, English (emails, phone numbers, bank accounts) to the left.

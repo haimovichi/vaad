@@ -6,7 +6,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': 
 const toast = (t) => { const e = $('#msg'); e.textContent = t; e.style.display = 'block'; setTimeout(() => { e.style.display = 'none'; }, 3500); };
 
 const ME = await Vaad.whoami();
-if (!ME) { Vaad.go('index.html'); return; }
+if (!ME || !ME.consented) { Vaad.go('index.html'); return; }
 if (!ME.isSuper) { Vaad.go(ME.building ? 'app.html' : 'index.html'); return; }
 const ic = Vaad.ic;
 const store = Vaad.store(null, ME);

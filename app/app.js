@@ -15,7 +15,7 @@ const calc = VaadLib.calc;
 
 /* ---------- who, and what they may see ---------- */
 const ME = await Vaad.whoami();
-if (!ME || !ME.building) { Vaad.go('index.html'); return; }
+if (!ME || !ME.building || !ME.consented) { Vaad.go('index.html'); return; }
 const BLD = ME.building;
 const STAFF = BLD.manage;                     // committee, buildings manager or super user: the building's full data
 const BOARD = BLD.seesBoard;                  // may see every apartment's status

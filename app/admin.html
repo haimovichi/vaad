@@ -1,7 +1,4 @@
 <!doctype html>
-<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ועד הבית</title></head>
-<body><script>
-// The console now lives in app.html (one page, one menu). Old addresses keep working.
-var m={'':'home',status:'home/all',import:'bank',apts:'people/apts',share:'more/share',users:'people/users',backup:'more/backup',buildings:'buildings/list',managers:'buildings/managers',people:'people/everyone'};
-location.replace('app.html'+location.search+'#'+(m[location.hash.replace('#','')]||'home'));
-</script></body></html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://naunkismydtxhcluarii.supabase.co wss://naunkismydtxhcluarii.supabase.co https://data.gov.il; base-uri 'none'; form-action 'self'"><title>ועד הבית</title></head>
+<body><script src="admin.js"></script></body></html>

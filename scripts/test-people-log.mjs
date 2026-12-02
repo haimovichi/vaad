@@ -42,12 +42,16 @@ await as(C, `select public.end_tenancy(1, '${key}', 2026, 8)`);
 h = await last();
 check('ending a tenancy is recorded', [h[0].after.status, h[0].after.exit_month, h[0].before.exit_month], ['עזב', 8, null]);
 await db.exec('delete from money_log');
-await as(C, `update residents set entry_year = 2026 where building_id = 1 and key = '${key}'`);
+// plain table writes belong to the super user alone now (the staff change people through the functions); the log still records them
+const S = 'super@x.com';
+await as(C, `update residents set entry_year = 1999 where building_id = 1 and key = '${key}'`);
+check('a plain update by the committee changes nothing and records nothing', (await history(C)).length, 0);
+await as(S, `update residents set entry_year = 2026 where building_id = 1 and key = '${key}'`);
 check('a change that changes nothing is not recorded', (await history(C)).length, 0);
-await as(C, `update residents set entry_year = 2025 where building_id = 1 and key = '${key}'`);
+await as(S, `update residents set entry_year = 2025 where building_id = 1 and key = '${key}'`);
 h = await last();
-check('a direct change, around the screens, is recorded with who made it', [h[0].action, h[0].who, h[0].before.entry_year, h[0].after.entry_year], ['update', C, 2026, 2025]);
-await as(C, `update residents set user_id = (select id from users where phone = '050-9') where building_id = 1 and key = '${key}'`);
+check('a direct change, around the screens, is recorded with who made it', [h[0].action, h[0].who, h[0].before.entry_year, h[0].after.entry_year], ['update', 'מנהל המערכת', 2026, 2025]);
+await as(S, `update residents set user_id = (select id from users where phone = '050-9') where building_id = 1 and key = '${key}'`);
 h = await last();
 check('pointing a tenancy at another person is recorded with both names', [h[0].before.names, h[0].after.names], ['Dan Levi, Tal Levi', 'Nine Nine, Tal Levi']);
 

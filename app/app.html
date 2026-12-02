@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://naunkismydtxhcluarii.supabase.co wss://naunkismydtxhcluarii.supabase.co https://data.gov.il; base-uri 'none'; form-action 'self'">
 <title>ועד הבית</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -129,8 +130,8 @@
   </section>
 </div>
 <div id="msg"></div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="vendor/supabase.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
 <script src="config.js"></script>
 <script src="vaad-lib.js"></script>
 <script src="common.js"></script>
