@@ -55,7 +55,7 @@ const b = await upgrade('89ef48a', "insert into tariffs(building_id, year, apt, 
 check('upgrade from the from-month schema: one-off charges become collections', b[1], EXPECTED);
 
 // who a collection charges, and how apartment lists read
-const home = { apartments: [1, 2, 3].map((apt) => ({ apt })), residents: [{ key: '1', apt: 1, status: 'פעיל', entryYear: 2026, entryMonth: 1 }, { key: '2', apt: 2, status: 'עזב', entryYear: 2025, entryMonth: 1, exitYear: 2026, exitMonth: 2 }] };
+const home = { tariffs: [{ year: 2025, fromMonth: 1, month: null, apt: null, amount: 500 }], apartments: [1, 2, 3].map((apt) => ({ apt })), residents: [{ key: '1', apt: 1, status: 'פעיל', entryYear: 2026, entryMonth: 1 }, { key: '2', apt: 2, status: 'עזב', entryYear: 2025, entryMonth: 1, exitYear: 2026, exitMonth: 2 }] };
 check('a collection charges only apartments with someone living there that month', [calc.collectionApts(home, 2026, 2, null), calc.collectionApts(home, 2026, 3, [1, 2])], [{ charged: [1, 2], empty: [3] }, { charged: [1], empty: [2] }]);
 check('apartment ranges', [calc.ranges([40, 9, 10, 11]), calc.ranges([1, 2]), calc.ranges([7])], ['9-11, 40', '1, 2', '7']);
 

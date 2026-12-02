@@ -451,6 +451,12 @@ window.Vaad = (function () {
         if (error) throw new Error(/already an owner/.test(error.message) ? 'האדם הזה כבר רשום כבעל הדירה' : error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
       },
       async syncLogin(uid) { ok(await c.rpc('sync_person_login', { b: B, uid })); },
+      // the steps of one save of a person, done by the database as one transaction (all or none)
+      async applyOps(ops) {
+        const { error } = await c.rpc('apply_ops', { b: B, ops });
+        if (error) throw new Error(error.code === '42501' ? 'אין לך הרשאה' : heb(error.message));
+        await refreshUsers();
+      },
       async editPerson(uid, first, last, phone) {
         if (!uid) throw new Error('אין אדם רשום בדיירות הזו');
         const { error } = await c.rpc('edit_person', { b: B, uid, p_first: first, p_last: last, p_phone: phone });
@@ -705,6 +711,11 @@ window.Vaad = (function () {
       async editOwner(id, o) { const x = (await this.load()).owners.find((y) => String(y.id) === String(id)); Object.assign(x, { apt: o.apt, entryYear: o.entryYear, entryMonth: o.entryMonth, exitYear: o.exitYear, exitMonth: o.exitMonth }); },
       async editPerson() {},
       async syncLogin() {},
+      // the same, in memory: one by one, and put back as it was when a step fails
+      async applyOps(ops) {
+        const d = await this.load(); const keep = JSON.parse(JSON.stringify(d));
+        try { for (const o of ops) await this[o.op](...o.args); } catch (e) { for (const k of Object.keys(d)) delete d[k]; Object.assign(d, keep); throw e; }
+      },
       async addTariff(t) { return { ...t, id: nextId++ }; }, async updateTariff() {}, async deleteTariff() {},
       async addCollection(x) { return { ...x, id: nextId++ }; }, async updateCollection() {}, async deleteCollection() {},
       async getMoneyHistory() { return (await this.load()).history || []; },

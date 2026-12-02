@@ -341,6 +341,18 @@ language sql stable security definer set search_path = public as $$
   select public.can_see_board(b) or public.has_role(b, 'apt_owner')
 $$;
 
+-- The first month building b collects, as a month index (year*12 + month-1): its earliest payment, tariff or special collection
+-- (a rate with no month counts from January of its year). A building with none of them has not started: this month. A tenancy or
+-- ownership with no entry month starts here. Same rule as startOf() in lib/calc.js. Internal helper: not callable from the app.
+create or replace function public.building_start(b bigint) returns int
+language sql stable security definer set search_path = public as $$
+  select coalesce(least(
+    (select min(p.y * 12 + p.m - 1) from public.payments p where p.building_id = b),
+    (select min(case when t.month is not null then t.year * 12 + t.month - 1 else t.year * 12 + coalesce(nullif(t.from_month, 0), 1) - 1 end) from public.tariffs t where t.building_id = b),
+    (select min(c.y * 12 + c.m - 1) from public.collections c where c.building_id = b)),
+    extract(year from current_date)::int * 12 + extract(month from current_date)::int - 1)
+$$;
+
 -- ---------- narrow data functions for tenants and apartment owners ----------
 -- The months the caller may see in building b, from the apartment records (not from the role alone): each tenancy they are
 -- part of and each ownership they hold or held, while they have that role for that apartment. f / t are month indexes
@@ -348,7 +360,7 @@ $$;
 create or replace function public.my_periods(b bigint) returns table (kind text, apt int, key text, f int, t int)
 language sql stable security definer set search_path = public as $$
   select 'tenant', r.apt, r.key,
-         case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end,
+         case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end,
          case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end
     from public.residents r
    where r.building_id = b
@@ -357,7 +369,7 @@ language sql stable security definer set search_path = public as $$
      and exists (select 1 from public.members m where m.building_id = b and m.user_id = public.my_uid() and m.role = 'tenant' and m.apt = r.apt)
   union all
   select 'apt_owner', o.apt, null,
-         case when coalesce(o.entry_year, 0) <> 0 then o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end,
+         case when coalesce(o.entry_year, 0) <> 0 then o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1 else public.building_start(b) end,
          case when coalesce(o.exit_year, 0) <> 0 then o.exit_year * 12 + coalesce(nullif(o.exit_month, 0), 12) - 1 else 2147483647 end
     from public.owners o
    where o.building_id = b and o.user_id = public.my_uid()
@@ -445,7 +457,7 @@ language sql stable security definer set search_path = public as $$
                      or exists (select 1 from public.resident_people rp where rp.resident_id = r.id and rp.user_id = o.user_id)))
       from public.residents r
      where r.building_id = b and r.apt = a
-       and (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end) <= i
+       and (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end) <= i
        and i <= (case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end)
      order by r.id limit 1), false)
 $$;
@@ -672,7 +684,7 @@ create or replace function public.tenancy_at(b bigint, a int, tx int) returns ta
 language sql stable security definer set search_path = public as $$
   select x.key, x.f, x.t from (
     select r.key, r.id,
-           case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end f,
+           case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end f,
            case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end t
       from public.residents r where r.building_id = b and r.apt = a) x
   order by not (x.f <= tx and tx <= x.t), case when x.f <= tx and tx <= x.t then x.id else -x.id end
@@ -688,7 +700,7 @@ create or replace function public.split_payment(b bigint, a int, amt numeric, on
 returns table (yr int, mo int, part numeric)
 language plpgsql stable security definer set search_path = public as $$
 declare
-  start_i constant int := 2022 * 12 + 5;     -- collection starts June 2022
+  start_i constant int := public.building_start(b);     -- the building's first month
   tx int; t_key text; t_from int; t_to int; pool numeric;
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
@@ -1012,7 +1024,7 @@ begin
   if exists (
     select 1 from public.residents r where r.building_id = b and r.apt = a
       and f <= (case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end)
-      and (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end) <= t)
+      and (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end) <= t)
   then raise exception 'the dates overlap another tenancy of this apartment'; end if;
 
   if p_uid is not null then   -- an existing person, picked by id instead of by name and phone
@@ -1139,7 +1151,7 @@ begin
   if not found then raise exception 'no such tenancy'; end if;
   if r.status = 'עזב' then raise exception 'the tenancy has already ended'; end if;
   if exit_y is null or exit_y not between 2000 and 2100 or exit_m is null or exit_m not between 1 and 12 then raise exception 'bad exit month'; end if;
-  if exit_y * 12 + exit_m - 1 < coalesce(nullif(r.entry_year, 0) * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1, 2022 * 12 + 5) then raise exception 'exit before entry'; end if;
+  if exit_y * 12 + exit_m - 1 < coalesce(nullif(r.entry_year, 0) * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1, public.building_start(b)) then raise exception 'exit before entry'; end if;
   update public.residents set status = 'עזב', exit_year = exit_y, exit_month = exit_m where id = r.id;
 end $$;
 
@@ -1280,7 +1292,7 @@ begin
   if exists (
     select 1 from public.residents o where o.building_id = b and o.apt = a and o.id <> r.id
       and f <= (case when o.status = 'עזב' and coalesce(o.exit_year, 0) <> 0 then o.exit_year * 12 + coalesce(nullif(o.exit_month, 0), 12) - 1 else 2147483647 end)
-      and (case when coalesce(o.entry_year, 0) <> 0 then o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1 else 2022 * 12 + 5 end) <= t)
+      and (case when coalesce(o.entry_year, 0) <> 0 then o.entry_year * 12 + coalesce(nullif(o.entry_month, 0), 1) - 1 else public.building_start(b) end) <= t)
   then raise exception 'the dates overlap another tenancy of this apartment'; end if;
   k := r.key;
   if a <> r.apt then
@@ -1491,19 +1503,109 @@ begin
       from public.money_log l where l.building_id = b order by l.id desc limit lim;
 end $$;
 
+-- The steps of one save of a person (details, apartments, roles) as ONE transaction: all of them happen or none does. ops is a list
+-- of {op, args}: the same operations as the store of the app (lib/service.js: updateUser, addTenancy, editOwner, addMember ...),
+-- run in order. It runs with the caller's own rights, not the owner's: every step is checked exactly as when it is asked for on
+-- its own (the functions below check who may call them; the plain table writes obey row level security).
+create or replace function public.apply_ops(b bigint, ops jsonb) returns void
+language plpgsql set search_path = public as $$
+declare
+  o jsonb; a jsonb; t jsonb; k text; uid bigint; want text[]; n int;
+  -- text of a field, empty = null
+  txt text;
+begin
+  if ops is null or jsonb_typeof(ops) <> 'array' then raise exception 'ops must be a list'; end if;
+  for o in select e from jsonb_array_elements(ops) e loop
+    k := o ->> 'op'; a := o -> 'args'; t := a -> 1;
+    if k = 'updateUser' then
+      uid := (a ->> 0)::bigint;
+      if t ? 'first' or t ? 'last' or t ? 'phone' or t ? 'email' then
+        update public.users set
+          first_name = case when t ? 'first' then nullif(btrim(t ->> 'first'), '') else first_name end,
+          last_name  = case when t ? 'last'  then nullif(btrim(t ->> 'last'), '') else last_name end,
+          phone      = case when t ? 'phone' then nullif(btrim(t ->> 'phone'), '') else phone end,
+          email      = case when t ? 'email' then lower(nullif(btrim(t ->> 'email'), '')) else email end
+         where id = uid;
+        get diagnostics n = row_count;
+        if n = 0 then raise exception 'not allowed' using errcode = '42501'; end if;
+      end if;
+      if t ? 'account' then
+        select coalesce(array_agg(distinct x), '{}') into want from (select btrim(y) x from unnest(string_to_array(regexp_replace(coalesce(t ->> 'account', ''), '[;]', ',', 'g'), ',')) y) z where x <> '';
+        delete from public.bank_accounts where user_id = uid and account <> all(want);
+        insert into public.bank_accounts (user_id, account) select uid, w from unnest(want) w
+         where not exists (select 1 from public.bank_accounts x where x.user_id = uid and x.account = w);
+      end if;
+    elsif k = 'addUser' then
+      insert into public.users (first_name, last_name, phone, email)
+      values (nullif(btrim(a -> 0 ->> 'first'), ''), nullif(btrim(a -> 0 ->> 'last'), ''), nullif(btrim(a -> 0 ->> 'phone'), ''), lower(nullif(btrim(a -> 0 ->> 'email'), '')))
+      returning id into uid;
+      select coalesce(array_agg(distinct x), '{}') into want from (select btrim(y) x from unnest(string_to_array(regexp_replace(coalesce(a -> 0 ->> 'account', ''), '[;]', ',', 'g'), ',')) y) z where x <> '';
+      insert into public.bank_accounts (user_id, account) select uid, w from unnest(want) w;
+    elsif k = 'syncLogin' then
+      perform public.sync_person_login(b, (a ->> 0)::bigint);
+    elsif k = 'addTenancy' then
+      t := a -> 0;
+      perform public.add_tenancy(b, (t ->> 'apt')::int, t ->> 'first', t ->> 'last', t ->> 'phone', t ->> 'role',
+        nullif(t ->> 'entryYear', '')::int, nullif(t ->> 'entryMonth', '')::int, nullif(t ->> 'exitYear', '')::int, nullif(t ->> 'exitMonth', '')::int,
+        nullif(t ->> 'email', ''), nullif(t ->> 'userId', '')::bigint);
+    elsif k = 'endTenancy' then
+      perform public.end_tenancy(b, a ->> 0, (a ->> 1)::int, (a ->> 2)::int);
+    elsif k = 'editTenancy' then
+      perform public.edit_tenancy(b, a ->> 0, (t ->> 'apt')::int, t ->> 'role',
+        nullif(t ->> 'entryYear', '')::int, nullif(t ->> 'entryMonth', '')::int, nullif(t ->> 'exitYear', '')::int, nullif(t ->> 'exitMonth', '')::int);
+    elsif k = 'removeTenancy' then
+      perform public.remove_tenancy(b, a ->> 0);
+    elsif k = 'addOwner' then
+      t := a -> 0;
+      perform public.add_owner(b, (t ->> 'apt')::int, t ->> 'first', t ->> 'last', t ->> 'phone', nullif(t ->> 'email', ''),
+        nullif(t ->> 'entryYear', '')::int, nullif(t ->> 'entryMonth', '')::int, nullif(t ->> 'userId', '')::bigint);
+    elsif k = 'endOwner' then
+      perform public.end_owner(b, (a ->> 0)::bigint, (a ->> 1)::int, (a ->> 2)::int);
+    elsif k = 'editOwner' then
+      perform public.edit_owner(b, (a ->> 0)::bigint, (t ->> 'apt')::int,
+        nullif(t ->> 'entryYear', '')::int, nullif(t ->> 'entryMonth', '')::int, nullif(t ->> 'exitYear', '')::int, nullif(t ->> 'exitMonth', '')::int);
+    elsif k = 'removeOwner' then
+      perform public.remove_owner(b, (a ->> 0)::bigint);
+    elsif k = 'addHouseholdMember' then
+      perform public.add_household_member(b, a ->> 0, t ->> 'first', t ->> 'last', t ->> 'phone', nullif(t ->> 'email', ''), nullif(t ->> 'userId', '')::bigint);
+    elsif k = 'addMember' then
+      t := a -> 0;
+      uid := public.user_for_email(t ->> 'email');
+      txt := btrim(coalesce(t ->> 'name', ''));
+      -- the name is only set by the super user: for anyone else row level security leaves the row as it is
+      if txt <> '' then
+        update public.users set first_name = split_part(txt, ' ', 1), last_name = nullif(btrim(substr(txt, length(split_part(txt, ' ', 1)) + 1)), '') where id = uid;
+      end if;
+      insert into public.members (building_id, user_id, role, apt) values (b, uid, t ->> 'role', nullif(t ->> 'apt', '')::int);
+    elsif k = 'deleteMember' then
+      delete from public.members where id = (a ->> 0)::bigint and building_id = b;
+    elsif k = 'addManager' then
+      insert into public.managers (email) values (a ->> 0);
+      insert into public.users (email) values (a ->> 0) on conflict do nothing;
+    elsif k = 'addManagerBuilding' then
+      insert into public.manager_buildings (email, building_id) values (a ->> 0, (a ->> 1)::bigint);
+    elsif k = 'removeManagerBuilding' then
+      delete from public.manager_buildings where email = a ->> 0 and building_id = (a ->> 1)::bigint;
+    else
+      raise exception 'unknown operation %', k;
+    end if;
+  end loop;
+end $$;
+
 -- every function is callable only by logged-in users
 do $$
 declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','money_history','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','apply_ops','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','money_history','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
   end loop;
 end $$;
 revoke all on function public.tariff_due(bigint, int, int, int) from public, anon, authenticated;   -- internal helpers
+revoke all on function public.building_start(bigint) from public, anon, authenticated;
 revoke all on function public.my_periods(bigint) from public, anon, authenticated;
 revoke all on function public.owner_lives(bigint, int, int) from public, anon, authenticated;
 revoke all on function public.owner_charges(bigint) from public, anon, authenticated;

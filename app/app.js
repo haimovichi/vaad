@@ -169,7 +169,8 @@ window.addEventListener('hashchange', route);
 
 /* ================= HOME ================= */
 const now = STAFF ? calc.fromMi(calc.nowMi()) : SNAP.now;
-const years = STAFF ? Array.from({ length: now.y - calc.fromMi(calc.START).y + 1 }, (_, i) => calc.fromMi(calc.START).y + i) : SNAP.years;
+const firstYear = STAFF ? calc.fromMi(calc.startOf(DB)).y : 0;
+const years = STAFF ? Array.from({ length: Math.max(1, now.y - firstYear + 1) }, (_, i) => firstYear + i) : SNAP.years;
 let year = years.includes(now.y) || !years.length ? now.y : years[years.length - 1]; let openId = null;   // someone who left sees only their own years
 for (const y of years) $('#year').add(new Option(y, y));
 $('#year').value = year;
@@ -999,14 +1000,17 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
       ...(edit ? [{ k: 'add', type: 'fold', label: '+ הוספת דירה', once: true }, ...tie.map((f) => ({ ...f, fold: 'add' }))] : tie),
     ],
     onSubmit: async (v) => {
-      const addTies = async (emit) => {
+      // everything this save changes is collected and sent as one batch: the server checks all of it first and then does all of it in
+      // one transaction, so a failure or a broken connection in the middle leaves nothing half saved
+      const steps = []; const emit = (method, url, body) => { steps.push({ method, url, body }); };
+      const addTies = async () => {
         if (!v.tenant && !v.owner) throw new Error('בחרו אם האדם דייר, בעל דירה או שניהם');
         const apt = +v.apt; const joins = !!curTen(v) && v.tmode !== 'replace';
         // check the tenancy before anything is saved, so a refused date does not leave the person half added
         if (v.tenant && !joins) {
           const from = calc.mi(+v.ty, +v.tm); const prev = curTen(v);
           if (!(+v.ty >= 2000 && +v.ty <= 2100)) throw new Error('שנת כניסה לא תקינה');
-          if (prev && from - 1 < calc.mi(prev.entryYear || calc.fromMi(calc.START).y, prev.entryMonth || calc.fromMi(calc.START).m)) throw new Error('חודש הכניסה חייב להיות אחרי חודש הכניסה של הדיירים הנוכחיים');
+          if (prev && from - 1 < calc.mi(prev.entryYear || calc.fromMi(calc.startOf(DB)).y, prev.entryMonth || calc.fromMi(calc.startOf(DB)).m)) throw new Error('חודש הכניסה חייב להיות אחרי חודש הכניסה של הדיירים הנוכחיים');
           if (calc.tenancies(DB).some((t) => t.apt === apt && t.resident !== prev && from <= t.to && t.from <= Infinity)) throw new Error('התאריכים חופפים לדיירות אחרת בדירה. סיימו קודם את הדיירות הקודמת.');
         }
         if (v.owner && !(oLock(v) && !v.oy) && !(+v.oy >= 2000 && +v.oy <= 2100)) throw new Error('שנת תחילת בעלות לא תקינה');
@@ -1020,14 +1024,13 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
         }
       };
       if (!edit) {
-        if (v.apt) await addTies(api);
-        else { if (!ME.isSuper) throw new Error('בחרו דירה'); await api('POST', '/api/user', v); }
+        if (v.apt) await addTies();
+        else { if (!ME.isSuper) throw new Error('בחרו דירה'); emit('POST', '/api/user', v); }
       } else {
         const patch = {};   // only what changed, so an untouched old-format phone is not rewritten
         for (const k of ['first', 'last', 'phone', 'email', 'account']) if ((v[k] || '').trim() !== val(k)) patch[k] = v[k];
         const gone = recs.filter((x, i) => v['r' + i + '_del']);
         if (gone.length && !(await Vaad.ask({ ok: 'הסר', text: `להסיר ${gone.length === 1 ? 'את הרשומה' : gone.length + ' רשומות'} לצמיתות? הסרה היא לרשומה שנוספה בטעות; אם האדם עבר או מכר, סמנו חודש סיום.` }))) throw new Error('לא נשמר');
-        const steps = []; const emit = (method, url, body) => { steps.push({ method, url, body }); };   // everything is sent as one batch: all or nothing
         if (Object.keys(patch).length) emit('PUT', '/api/user', { id: u.id, patch });
         for (const [i, x] of recs.entries()) {
           const p = 'r' + i + '_'; const rec = x.rec;
@@ -1040,18 +1043,18 @@ function personDialog(u, deletable) {   // deletable: no apartment record and no
           if (x.t) emit('PUT', '/api/tenancy', { key: rec.key, apt: now1.apt, role: now1.role, ...dates });
           else emit('PUT', '/api/owner', { id: rec.id, apt: now1.apt, ...dates });
         }
-        if (v.apt) await addTies(async (m, url, body) => emit(m, url, body));
-        if (steps.length) await api('POST', '/api/batch', { steps });
+        if (v.apt) await addTies();
       }
       const em = (v.email || '').trim();
       if (ME.isSuper) {
         const mg = mgrOf(em);
         const has = !!(mg && mg.buildings.includes(BLD.id));
-        if (v.mgr && em && !has) { if (!mg) await api('POST', '/api/manager', { email: em }); await api('POST', '/api/manager-building', { email: em, building_id: BLD.id }); }
-        else if (!v.mgr && has) await api('DELETE', '/api/manager-building/' + encodeURIComponent(mg.email) + '~' + BLD.id);
+        if (v.mgr && em && !has) { if (!mg) emit('POST', '/api/manager', { email: em }); emit('POST', '/api/manager-building', { email: em, building_id: BLD.id }); }
+        else if (!v.mgr && has) emit('DELETE', '/api/manager-building/' + encodeURIComponent(mg.email) + '~' + BLD.id);
       }
-      if (canCommittee && v.committee && em && !cm) await api('POST', '/api/member', { email: em, role: 'committee', apt: '' });
-      else if (canCommittee && !v.committee && cm) await api('DELETE', '/api/member/' + cm.id);
+      if (canCommittee && v.committee && em && !cm) emit('POST', '/api/member', { email: em, role: 'committee', apt: '' });
+      else if (canCommittee && !v.committee && cm) emit('DELETE', '/api/member/' + cm.id);
+      if (steps.length) await api('POST', '/api/batch', { steps });
     },
   });
 }
