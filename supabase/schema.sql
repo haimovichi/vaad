@@ -600,11 +600,16 @@ $$;
 -- Match one bank credit to an apartment of building b. Order: learned alias, account number, "דירה N" hint,
 -- full name, last name only. sure = false when the match is a guess (last name only, or a name or account
 -- shared by several apartments: then apt is null and candidates lists them). Managers of the building only.
-create or replace function public.match_payer(b bigint, descr text)
+-- An account goes to the apartment its holder lived in on the payment date d (the tenant pays the monthly fee):
+-- owners and former tenants with the same account count only when no tenant living there then has it, and then
+-- only as a suggestion. Without d, "living there" means a current tenant.
+drop function if exists public.match_payer(bigint, text);
+create or replace function public.match_payer(b bigint, descr text, d date default null)
 returns table (apt int, how text, sure boolean, candidates int[])
 language plpgsql stable security definer set search_path = public as $$
 declare
-  k text; al int; acc text; hint int; txt text; full_apts int[]; last_apts int[];
+  k text; al int; acc text; hint int; txt text; full_apts int[]; last_apts int[]; live_apts int[];
+  tx int := case when d is null then null else extract(year from d)::int * 12 + extract(month from d)::int - 1 end;
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   k := public.payer_key(descr);
@@ -614,16 +619,27 @@ begin
 
   acc := regexp_replace(regexp_replace(substring(coalesce(descr, '') from '\d{2,3}-\d{3}-\d{4}-(\d{5,9})'), '\D', '', 'g'), '^0+', '');
   if acc is not null and length(acc) >= 5 then
-    select coalesce(array_agg(distinct x.a order by x.a), '{}') into full_apts from (
-      select o.apt a from public.owners o join public.bank_accounts ba on ba.user_id = o.user_id
+    select coalesce(array_agg(distinct x.a order by x.a), '{}'), coalesce(array_agg(distinct x.a order by x.a) filter (where x.live), '{}')
+      into full_apts, live_apts from (
+      select o.apt a, false live from public.owners o join public.bank_accounts ba on ba.user_id = o.user_id
        where o.building_id = b and regexp_replace(regexp_replace(ba.account, '\D', '', 'g'), '^0+', '') = acc
-      union
-      select r.apt from public.residents r join public.bank_accounts ba on ba.user_id in (r.user_id, r.user2_id)
+      union all
+      select r.apt, (case when tx is null then coalesce(r.status, '') <> 'עזב'
+              else (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end) <= tx
+               and tx <= (case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end)
+               and not (r.status = 'עזב' and coalesce(r.exit_year, 0) = 0) end)
+        from public.residents r join public.bank_accounts ba on ba.user_id in (r.user_id, r.user2_id)
        where r.building_id = b and regexp_replace(regexp_replace(ba.account, '\D', '', 'g'), '^0+', '') = acc
-      union
-      select r.apt from public.resident_people rp join public.residents r on r.id = rp.resident_id join public.bank_accounts ba on ba.user_id = rp.user_id
+      union all
+      select r.apt, (case when tx is null then coalesce(r.status, '') <> 'עזב'
+              else (case when coalesce(r.entry_year, 0) <> 0 then r.entry_year * 12 + coalesce(nullif(r.entry_month, 0), 1) - 1 else public.building_start(b) end) <= tx
+               and tx <= (case when r.status = 'עזב' and coalesce(r.exit_year, 0) <> 0 then r.exit_year * 12 + coalesce(nullif(r.exit_month, 0), 12) - 1 else 2147483647 end)
+               and not (r.status = 'עזב' and coalesce(r.exit_year, 0) = 0) end)
+        from public.resident_people rp join public.residents r on r.id = rp.resident_id join public.bank_accounts ba on ba.user_id = rp.user_id
        where rp.building_id = b and regexp_replace(regexp_replace(ba.account, '\D', '', 'g'), '^0+', '') = acc) x;
-    if cardinality(full_apts) = 1 then return query select full_apts[1], 'מספר חשבון'::text, true, '{}'::int[]; return; end if;
+    if cardinality(live_apts) = 1 then return query select live_apts[1], 'מספר חשבון של הדייר'::text, true, '{}'::int[]; return; end if;
+    if cardinality(live_apts) > 1 then return query select null::int, 'כמה דירות לאותו חשבון'::text, false, live_apts; return; end if;
+    if cardinality(full_apts) = 1 then return query select full_apts[1], 'מספר חשבון של בעל הדירה או של דייר לשעבר'::text, false, '{}'::int[]; return; end if;
     if cardinality(full_apts) > 1 then return query select null::int, 'כמה דירות לאותו חשבון'::text, false, full_apts; return; end if;
   end if;
 
@@ -805,7 +821,7 @@ begin
        or exists (select 1 from public.pending_payments p where p.building_id = b and p.tx_key = k)
     then continue; end if;
 
-    select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''));
+    select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''), nullif(c ->> 'date', '')::date);
     cmt := case
       when m.how = 'לא זוהה' then 'לא זוהה'
       when m.apt is not null then 'הצעה: דירה ' || m.apt || ' (' || m.how || ')'
@@ -909,7 +925,7 @@ begin
     if ap is null and not standing then col := public.collector_of(b, coalesce(c ->> 'desc', '')); end if;
     if ap is not null then how := 'נבחרה ידנית'; sure := true; cands := '{}';
     else
-      select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''));
+      select * into m from public.match_payer(b, coalesce(c ->> 'desc', ''), nullif(c ->> 'date', '')::date);
       ap := m.apt; how := m.how; sure := m.sure; cands := m.candidates;
       if coalesce(ap = any(owing), false) or coalesce(cands, '{}') && owing then sure := false; how := how || ' · חיוב בעלים פתוח'; end if;
     end if;

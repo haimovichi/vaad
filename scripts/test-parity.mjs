@@ -65,7 +65,7 @@ const syntheticTxs = [
   T('2026-03-06', 2500, 'העברה דירה 3'),                                        // spills over months, into 2027
   T('2035-01-15', 100, 'העברה דירה 9'),                                         // far ahead: the last rate still runs
 ];
-// two apartments sharing one bank account: the one known, documented difference (the server does not guess)
+// two apartments whose tenants share one bank account: neither side guesses
 const sharedAcctDb = { ...synthetic, residents: [...synthetic.residents, R('2-b', 9, 'שכן', 'אחר', { account: '0012345678' })] };
 
 // ---- load a browser-format db into a fresh database as building 1, with 'c@x.com' on the committee
@@ -127,7 +127,7 @@ const syn = await compare(synthetic, syntheticTxs);
 check(`synthetic building: ${syn.rows} credits, apartment, reason, certainty, candidates and split identical`, syn.diffs.length === 0, syn.diffs.map((x) => `\n   row ${x.i} ${x.date} "${x.desc}": ${x.bad.join('; ')}`).join(''));
 const reasons = new Set();
 { const b = propose(JSON.parse(JSON.stringify({ ...synthetic, bankSeen: {}, refSeen: {}, ignored: {} })), JSON.parse(JSON.stringify(syntheticTxs))).items; b.forEach((x) => reasons.add(x.how)); }
-check('the synthetic rows exercise every rule', ['זכור מתיקון קודם', 'מספר חשבון', 'הערה בהעברה', 'שם מלא', 'שם משפחה בלבד', 'כמה דירות לאותו שם', 'לא זוהה'].every((r) => reasons.has(r)), `(${[...reasons].join(' | ')})`);
+check('the synthetic rows exercise every rule', ['זכור מתיקון קודם', 'מספר חשבון של הדייר', 'הערה בהעברה', 'שם מלא', 'שם משפחה בלבד', 'כמה דירות לאותו שם', 'לא זוהה'].every((r) => reasons.has(r)), `(${[...reasons].join(' | ')})`);
 
 // debits: the browser proposes them as expenses, unless they are known, ignored or before the cut-off
 {
@@ -138,10 +138,9 @@ check('the synthetic rows exercise every rule', ['זכור מתיקון קודם
   check('debits become expense proposals (positive amounts); known, ignored and pre-cut-off rows are set aside', r.expenses.length === 1 && r.expenses[0].amount === 300 && r.fresh.length === 1 && r.debits === 4, JSON.stringify([r.expenses.length, r.fresh.length, r.debits]));
 }
 
-// the documented difference: an account held by two apartments is not guessed by the server
+// an account held by the tenants of two apartments: both sides list the two apartments and do not guess
 const sh = await compare(sharedAcctDb, [T('2026-02-04', 570, 'העברה 10-800-1234-12345678')]);
-check('shared bank account: the one documented difference (browser picks one apartment, server lists both and is not sure)',
-  sh.diffs.length === 1 && sh.diffs[0].bad.some((x) => x.startsWith('apt:')) && sh.diffs[0].bad.some((x) => x.startsWith('sure:')), JSON.stringify(sh.diffs.map((x) => x.bad)));
+check('shared bank account: browser and server agree (both apartments listed, not sure)', sh.diffs.length === 0, JSON.stringify(sh.diffs.map((x) => x.bad)));
 
 // ---- the real data, only when asked (local files, never committed; names and amounts are not printed)
 if (process.argv.includes('--real')) {

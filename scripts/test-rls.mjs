@@ -421,21 +421,27 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
         (1,'12-old',12,(select id from users where phone='m-left'),'עזב');
       insert into owners(building_id, apt, user_id) values (1,12,(select id from users where phone='m-12b'));
       insert into bank_accounts(user_id, account) values ((select id from users where phone='m-10'),'0012345');
+      -- an account kept by the tenant of 11 and by the owner of 12; another by the former tenant of 12 and that owner; one only an owner has
+      insert into bank_accounts(user_id, account) values ((select id from users where phone='m-11'),'777001'),((select id from users where phone='m-12b'),'777001'),
+        ((select id from users where phone='m-left'),'777002'),((select id from users where phone='m-12b'),'777002'),((select id from users where phone='m-12b'),'777003');
       insert into meta(building_id, name, value) values (1,'aliases','{"ישראל ישראלי": 11}');`;
-    const call = async (email, descr, b = 1) => {
+    const call = async (email, descr, b = 1, date = null) => {
       await db.exec('begin');
       try {
         await db.exec(setup);
         if (email) await db.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ email })}', true)`);
         await db.exec(`set local role ${email === null ? 'anon' : 'authenticated'}`);
-        const r = await db.query('select * from public.match_payer($1, $2)', [b, descr]);
+        const r = await db.query('select * from public.match_payer($1, $2, $3)', [b, descr, date]);
         const x = r.rows[0];
         return `${x.apt ?? '-'}|${x.how}|${x.sure}|${(x.candidates || []).join(',')}`;
       } catch (e) { if (process.env.DBG) console.log('DBG', e.message); return 'ERR'; } finally { await db.exec('rollback'); }
     };
     // two people are named דוד כהן here (apartments 10 and 13), so "full name" is only unambiguous with another first name
     const cases = [
-      ['account number', 'העברה חשבון 10-800-1234-0012345 תשלום', '10|מספר חשבון|true|'],
+      ['account number', 'העברה חשבון 10-800-1234-0012345 תשלום', '10|מספר חשבון של הדייר|true|'],
+      ['an account of a tenant and of an owner: the tenant living there wins', 'העברה חשבון 20-525-0000-000777001', '11|מספר חשבון של הדייר|true|'],
+      ['an account of a former tenant and an owner of the same apartment: a suggestion only', 'העברה חשבון 20-525-0000-000777002', '12|מספר חשבון של בעל הדירה או של דייר לשעבר|false|'],
+      ['an account only an owner has: a suggestion only', 'העברה חשבון 20-525-0000-000777003', '12|מספר חשבון של בעל הדירה או של דייר לשעבר|false|'],
       ['alias beats account', 'העברה ישראל ישראלי חשבון 10-800-1234-0012345', '11|זכור מתיקון קודם|true|'],
       ['apartment hint', 'תשלום דירה 12', '12|הערה בהעברה|true|'],
       ['hint to a missing apartment falls through to the name', 'דירה 99 משה לוי', '12|שם מלא|true|'],
@@ -448,6 +454,13 @@ if (process.argv[1].endsWith('test-rls.mjs')) {
     ];
     for (const [what, descr, expect] of cases) {
       const got = await call('c1@x.com', descr);
+      report(got === expect, 'committee1', `match_payer: ${what}`, expect, got);
+    }
+    // with the payment date: the tenant living there then; a former tenant whose exit is not recorded is not living there
+    for (const [what, descr, date, expect] of [
+      ['dated: the tenant living there on the date wins', 'העברה חשבון 20-525-0000-000777001', '2026-11-16', '11|מספר חשבון של הדייר|true|'],
+      ['dated: a former tenant without an exit date is only a suggestion', 'העברה חשבון 20-525-0000-000777002', '2026-11-16', '12|מספר חשבון של בעל הדירה או של דייר לשעבר|false|']]) {
+      const got = await call('c1@x.com', descr, 1, date);
       report(got === expect, 'committee1', `match_payer: ${what}`, expect, got);
     }
     for (const [who, email] of [['manager12', 'm12@x.com'], ['super', 'super@x.com']]) {
