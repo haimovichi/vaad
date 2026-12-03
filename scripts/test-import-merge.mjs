@@ -102,7 +102,7 @@ check('a cheque and its cancellation are neither income nor expense', [kinds(p).
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'עובר ושב');
   const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', cellDates: true });
   const d = base(); d.payments = [pay(1, '1-a', 2026, 10, 570), pay(2, '1-a', 2026, 2, 570)]; d.expenses = [{ id: 10, y: 2026, m: 10, d: 16, category: 'חשמל', desc: 'חשמל', amount: 3559 }];
-  const store = { load: async () => d, saveSnapshot: async () => {}, bankAccount: async () => '0184949434', recordBank: async () => 4,
+  const store = { load: async () => d, saveSnapshot: async () => {}, bankAccount: async () => '0184949434', recordBank: async () => 4, bankRows: async () => [],
     proposeCredits: async (list) => propose({ ...d, bankSeen: {}, refSeen: {}, ignored: {} }, list).items.map((it) => ({ key: it.key, apt: it.apt, how: it.how, sure: it.sure, candidates: it.candidates || [], tenancy: it.tenancy || null, allocations: it.allocations })) };
   const svc = createService(d, store, { manage: true, isSuper: false, isManager: false, grantable: [] });
   const r = await svc.call('POST', '/api/import/preview', bytes);
@@ -110,6 +110,24 @@ check('a cheque and its cancellation are neither income nor expense', [kinds(p).
   check('the two rows of the older payments are tied to their records', r.merges.map((m) => [m.date, m.ids]).sort(), [['2026-02-03', [2]], ['2026-10-28', [1]]]);
   check('the new credit is proposed as before', [r.items.length, r.items[0] && r.items[0].apt], [1, 2]);
   check('the recorded expense is completed from the bank', [r.expenseMerges.length, r.expenseMerges[0] && r.expenseMerges[0].amount, r.expenses.length], [1, 3558.68, 0]);
+  // opening the file stores nothing; the save stores the file with what was approved; leaving without saving leaves nothing
+  const calls = []; store.recordBank = async () => { calls.push('recordBank'); return 4; }; store.setBankAccount = async () => { calls.push('setBankAccount'); };
+  store.saveBankFile = async (rows, acct, setAccount, items) => { calls.push(['saveBankFile', rows.length, acct, setAccount, items.length]); return { added: 1, rows: rows.length }; };
+  store.saveImport = async (items) => { calls.push(['saveImport', items.length]); return { added: 0 }; };
+  const r2 = await svc.call('POST', '/api/import/preview', bytes);
+  check('opening a file stores nothing, and says how many of its rows are new', [calls.length, r2.newRows], [0, 4]);
+  await svc.call('POST', '/api/import/commit', { items: [{ key: 'k' }], file: true });
+  check('the save stores the file and the approved rows together', calls, [['saveBankFile', 4, '0184949434', false, 1]]);
+  calls.length = 0; await svc.call('POST', '/api/import/preview', bytes); await svc.call('POST', '/api/import/cancel');
+  check('after leaving without saving, a save of the file is refused and nothing is stored', [await svc.call('POST', '/api/import/commit', { items: [], file: true }).then(() => 'saved', (e) => e.message.includes('טענו אותו שוב')), calls.length], [true, 0]);
+  await svc.call('POST', '/api/import/commit', { items: [{ key: 'k', ignore: true }] });
+  check('an action on one stored bank row is a plain save, without the file', calls, [['saveImport', 1]]);
+  // a building with no account yet: the file asks for it, and the account is set only by the save
+  calls.length = 0; store.bankAccount = async () => '';
+  const r3 = await svc.call('POST', '/api/import/preview', bytes);
+  const r4 = await svc.call('POST', '/api/import/preview?account=0184949434', bytes);
+  await svc.call('POST', '/api/import/commit', { items: [], file: true });
+  check('the first file: confirmed on opening, set with the save', [!!r3.needAccount, r4.total, calls], [true, 4, [['saveBankFile', 4, '0184949434', true, 0]]]);
 }
 
 /* ---------- the database carries it out ---------- */

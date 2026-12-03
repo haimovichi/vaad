@@ -263,6 +263,7 @@ window.Vaad = (function () {
 
   /* ---------- Supabase row mapping ---------- */
   const num = (v) => (v === null || v === undefined ? v : Number(v));
+  const bankRowsOut = (rows) => rows.map((t) => ({ key: t.key, date: t.date, valueDate: t.valueDate, desc: t.desc, amount: t.amount, balance: t.balance, ref: t.ref, fee: t.fee, channel: t.channel, raw: t.raw }));
   const fromPayment = (r) => ({ id: r.id, key: r.key, apt: r.apt, y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on, note: r.note || '', ref: r.ref || undefined, src: r.src, txKey: r.tx_key || undefined, heldBy: r.held_by || undefined });
   const fromPending = (r) => ({ id: r.id, y: r.y, m: r.m, amount: num(r.amount), method: r.method || '', date: r.paid_on, note: r.note || '', ref: r.ref || undefined, txKey: r.tx_key || undefined, payer: r.payer || '', autoComment: r.auto_comment || '' });
   const toPayment = (p) => ({ key: p.key, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note, ref: p.ref || null, src: p.src, tx_key: p.txKey || null, held_by: p.heldBy || null });
@@ -507,11 +508,12 @@ window.Vaad = (function () {
       },
       async proposeCredits(list) { return ok(await c.rpc('propose_credits', { b: B, credits: list.map((t) => ({ key: t.key, date: t.date, desc: t.desc, amount: t.amount, apt: t.apt || null })) })); },
       async saveImport(items) { return ok(await c.rpc('save_import', { b: B, items })); },
+      async saveBankFile(rows, acct, setAccount, items) { return ok(await c.rpc('save_bank_file', { b: B, acct, set_account: setAccount, items, rows: bankRowsOut(rows) })); },
       async bankAccount() { const b = ok(await c.from('buildings').select('bank_account').eq('id', B).maybeSingle()); return b ? b.bank_account || '' : ''; },
       async bankCode() { const b = ok(await c.from('buildings').select('bank_code').eq('id', B).maybeSingle()); return b ? b.bank_code || '' : ''; },
       async setBankAccount(a) { ok(await c.rpc('set_bank_account', { b: B, acct: a })); },
       async recentBank() { return ok(await c.from('bank_transactions').select('tx_date, amount, balance').eq('building_id', B).order('tx_date', { ascending: false }).limit(40)).map((r) => ({ date: r.tx_date, amount: num(r.amount), balance: r.balance === null ? null : num(r.balance) })); },
-      async recordBank(rows, acct) { return ok(await c.rpc('record_bank_rows', { b: B, acct, rows: rows.map((t) => ({ key: t.key, date: t.date, valueDate: t.valueDate, desc: t.desc, amount: t.amount, balance: t.balance, ref: t.ref, fee: t.fee, channel: t.channel, raw: t.raw })) })); },
+      async recordBank(rows, acct) { return ok(await c.rpc('record_bank_rows', { b: B, acct, rows: bankRowsOut(rows) })); },
       async bankRows() { return (await fetchAll('bank_transactions', B)).map((r) => ({ id: r.id, key: r.tx_key, date: r.tx_date, valueDate: r.value_date, desc: r.descr, amount: num(r.amount), balance: r.balance === null ? null : num(r.balance), ref: r.ref || '', fee: r.fee || '', channel: r.channel || '', raw: r.raw, uploadedAt: r.uploaded_at, uploadedBy: r.uploaded_by || '' })); },
       async approvePending(id, apt, learn) { ok(await c.rpc('approve_pending', { pid: id, a: apt, learn })); },
       async ignorePending(id) { ok(await c.rpc('ignore_pending', { pid: id })); },
@@ -775,6 +777,10 @@ window.Vaad = (function () {
         return n;
       },
       async bankRows() { const d = await this.load(); return d.bankRows || []; },
+      async saveBankFile(rows, acct, setAccount, items) {
+        if (setAccount && !(await this.bankAccount())) await this.setBankAccount(acct);
+        const n = await this.recordBank(rows); return { ...(await this.saveImport(items)), rows: n };
+      },
       async bankAccount() { return (await this.load()).bankAccount || ''; },
       async bankCode() { return ''; },
       async setBankAccount(a) { (await this.load()).bankAccount = a; },

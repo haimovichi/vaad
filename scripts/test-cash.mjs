@@ -108,7 +108,7 @@ check('another building\'s committee cannot', typeof await save('c2@x.com', [spl
   const bytes = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', cellDates: true });
   const d = base(); d.apartments.push({ apt: 5 }); d.residents.push({ ...d.residents[0], key: '5-a', apt: 5, last: 'לוי' });
   d.payments = [cash(1, 3, 570, '2026-10-02'), cash(2, 5, 570, '2026-10-08')];
-  const store = { load: async () => d, saveSnapshot: async () => {}, bankAccount: async () => '0184949434', recordBank: async () => 2,
+  const store = { load: async () => d, saveSnapshot: async () => {}, bankAccount: async () => '0184949434', recordBank: async () => 2, bankRows: async () => [],
     proposeCredits: async (list) => propose({ ...d, bankSeen: {}, refSeen: {}, ignored: {} }, list).items.map((it) => ({ key: it.key, apt: it.apt, how: it.how, sure: it.sure, candidates: [], tenancy: it.tenancy || null, allocations: it.allocations,
       collector: it.desc.includes('הו"ק') ? null : 'c1@x.com', standing: it.desc.includes('הו"ק') })) };
   const svc = createService(d, store, { manage: true, isSuper: false, isManager: false, grantable: [] });

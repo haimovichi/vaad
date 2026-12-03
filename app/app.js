@@ -439,14 +439,13 @@ async function preview() {
   try { IMP = await api('POST', '/api/import/preview', buf); } catch (e) { return rejectFile(e.message); }
   if (IMP.needAccount) {   // the building has no bank account yet: the file's account becomes the building's account only if the user confirms it
     const a = IMP.needAccount;
-    if (!(await Vaad.ask({ ok: 'קבע וטען', text: `לבניין עוד לא הוגדר חשבון בנק.\nהקובץ שייך לחשבון ${a.number}${a.name ? `\n(${a.name})` : ''}.\nלקבוע אותו כחשבון הבנק של הבניין ולטעון את הקובץ?` }))) return rejectFile('הקובץ לא נטען: חשבון הבנק של הבניין לא הוגדר.');
-    try { await api('POST', '/api/bank/account', { account: a.number }); } catch (e) { return rejectFile(e.message); }
-    return preview();
+    if (!(await Vaad.ask({ ok: 'קבע וטען', text: `לבניין עוד לא הוגדר חשבון בנק.\nהקובץ שייך לחשבון ${a.number}${a.name ? `\n(${a.name})` : ''}.\nלקבוע אותו כחשבון הבנק של הבניין ולטעון את הקובץ?\nהחשבון ייקבע רק כשתשמרו.` }))) return rejectFile('הקובץ לא נטען: חשבון הבנק של הבניין לא הוגדר.');
+    try { IMP = await api('POST', `/api/import/preview?account=${encodeURIComponent(a.number)}`, buf); } catch (e) { return rejectFile(e.message); }
   }
   // a credit the server is not sure about waits for approval unless an apartment is picked here: the suggestion is only shown
   for (const it of IMP.items) if (!it.sure) { it.suggest = it.apt; it.apt = null; it.tenancy = null; it.tenant = ''; it.allocations = []; }
   const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
-  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות, נקראו מהשורה הראשונה · רשומות ושלמות: ${IMP.known}${IMP.ignored ? ' · מדולגות: ' + IMP.ignored : ''} · יושלמו לפי הבנק: ${nMerge} · הפקדות חדשות לבדיקה: ${IMP.items.length} · חיובים חדשים להוצאות: ${IMP.expenses.length}`;
+  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות, נקראו מהשורה הראשונה · רשומות ושלמות: ${IMP.known}${IMP.ignored ? ' · מדולגות: ' + IMP.ignored : ''} · יושלמו לפי הבנק: ${nMerge} · הפקדות חדשות לבדיקה: ${IMP.items.length} · חיובים חדשים להוצאות: ${IMP.expenses.length}${IMP.newRows ? ` · שורות בנק חדשות: ${IMP.newRows}` : ''}${IMP.items.length || IMP.expenses.length || nMerge || IMP.newRows ? '. עד השמירה לא נשמר דבר.' : ''}`;
   renderImp();
   await loadBank();
 }
@@ -454,7 +453,7 @@ const allocText = (a) => a.map((x) => `${x.m}/${x.y}:${x.amount}`).join(', ');
 function parseAlloc(t) { return t.split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const m = /^(\d{1,2})\/(\d{4}):(\d+(?:\.\d+)?)$/.exec(s); if (!m) throw new Error('פורמט חלוקה: 9/2026:570, 10/2026:570'); return { m: +m[1], y: +m[2], amount: +m[3] }; }); }
 function renderImp() {
   const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
-  $('#impCard').classList.toggle('hide', !IMP.items.length); $('#impActions').classList.toggle('hide', !IMP.items.length && !IMP.expenses.length && !nMerge);
+  $('#impCard').classList.toggle('hide', !IMP.items.length); $('#impActions').classList.toggle('hide', !IMP.items.length && !IMP.expenses.length && !nMerge && !IMP.newRows);
   $('#expCard').classList.toggle('hide', !IMP.expenses.length);
   $('#mrgCard').classList.toggle('hide', !nMerge);
   const mrgRow = (kind, i, cells) => `<tr data-m="${kind}:${i}"><td><input type="checkbox" class="msel" checked></td>${cells}</tr>`;
@@ -507,6 +506,10 @@ $('#impTable').onchange = async (e) => {
     tr.querySelector('.sel').checked = !!it.apt || it.ignore; tr.querySelector('.learn').checked = !!it.apt;
   }
 };
+$('#impCancel').onclick = async () => {
+  await api('POST', '/api/import/cancel');
+  rejectFile('הקובץ לא נשמר. אפשר לטעון אותו שוב בכל זמן.');
+};
 $('#commit').onclick = async () => {
   const items = [];
   try {
@@ -531,8 +534,8 @@ $('#commit').onclick = async () => {
       else if (kind === 'e') { const m = IMP.expenseMerges[i]; items.push({ ...base(m), expense: true, mergeExpense: m.id }); }
       else items.push({ replaceFees: IMP.feeReplace[i].ids });
     });
-    const r = await api('POST', '/api/import/commit', { items });
-    toast(`נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.merged || 0} רשומות הושלמו, ${(r.expensesMerged || 0) + (r.feesReplaced || 0)} הוצאות עודכנו, ${r.ignored} דולגו`);
+    const r = await api('POST', '/api/import/commit', { items, file: true });
+    toast(`${r.rows ? `נשמרו ${r.rows} שורות בנק · ` : ''}נשמרו ${r.added} תשלומים, ${r.pending} ממתינים לאישור, ${r.expenses} הוצאות, ${r.merged || 0} רשומות הושלמו, ${(r.expensesMerged || 0) + (r.feesReplaced || 0)} הוצאות עודכנו, ${r.ignored} דולגו`);
     await preview(); updatePend();
   } catch (e) { toast(e.message); }
 };
@@ -932,7 +935,7 @@ function histText(h) {
   return pre + histLine(h);
 }
 function histLine(h) {
-  if (h.what === 'bank_upload') { const r = h.after || h.before || {}; return h.action === 'insert' ? `הועלה קובץ בנק: ${r.count} שורות חדשות` : `הוסרו שורות קובץ בנק: ${r.count}`; }
+  if (h.what === 'bank_upload') { const r = h.after || h.before || {}; return h.action === 'insert' ? `נשמר קובץ בנק: ${r.count} שורות חדשות` : `הוסרו שורות קובץ בנק: ${r.count}${r.kept ? ` (${r.kept} נשארו, כי רשומות משתמשות בהן)` : ''}`; }
   if (h.what === 'bank_account') return `חשבון הבנק של הבניין: ${(h.before || {}).bank_account || '—'} ← ${(h.after || {}).bank_account || '—'}`;
   if (h.what === 'pending_payments') { const r = h.after || h.before || {}; return `${H_VERB[h.action][0]} זיכוי ממתין לאישור: ${money(r.amount)} ₪, ${String(r.note || '').replace(/^בנק: /, '')}`; }
   if (H_PEOPLE.includes(h.what)) return peopleText(h);

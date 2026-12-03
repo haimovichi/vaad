@@ -99,5 +99,29 @@ const hm = (await hist()).find((x) => x.what === 'residents' && x.action === 'up
 check('adding a person to the household is undone', [err(await undo(C, hm.id)), (await one(`select user2_id from residents where key = '${key}'`)).user2_id], ['ok', null]);
 check('the history lists an undo with the entry it reverses', (await hist()).some((x) => x.what === 'residents' && x.undo_of === hm.id), true);
 
+// a bank file is stored only when saved, with what was approved, as one save
+await db.exec("delete from payments where tx_key is not null; delete from pending_payments; delete from bank_transactions; update buildings set bank_account = null where id = 1; delete from meta where name in ('bankSeen','refSeen')");
+const file = [{ key: 'f1', date: '2026-11-10', desc: 'x', amount: 570 }, { key: 'f2', date: '2026-11-11', desc: 'y', amount: 570 }, { key: 'f3', date: '2026-11-12', desc: 'z', amount: -100 }];
+const sf = (email, items, setAcct = true) => as(email, 'select public.save_bank_file(1, $1, $2::jsonb, $3::jsonb, $4) r', ['333-444', JSON.stringify(file), JSON.stringify(items), setAcct]);
+check('a tenant cannot save a bank file', err(await sf('t8@x.com', [])) !== 'ok', true);
+const s1 = await sf(C, [{ key: 'f1', date: '2026-11-10', desc: 'x', amount: 570, apt: 9, allocations: [{ y: 2026, m: 11, amount: 570 }] }]);
+check('the save stores the file, sets the first account and records the payment', [s1[0].r.rows, s1[0].r.added, (await one('select bank_account from buildings where id = 1')).bank_account], [3, 1, '333-444']);
+const h1 = await hist(); const upOp = h1.find((x) => x.what === 'bank_upload' && !x.undo_of).op;
+const grp = h1.filter((x) => x.op === upOp);
+check('one save in the history: account, file and payment', grp.map((x) => x.what).sort(), ['bank_account', 'bank_upload', 'payments']);
+const sp = grp.find((x) => x.what === 'payments');
+check('undoing the payment undoes the whole save: no rows, no account, no payment',
+  [err(await undo(C, sp.id)), (await one('select count(*)::int n from bank_transactions')).n, (await one('select bank_account from buildings where id = 1')).bank_account, (await one("select count(*)::int n from payments where tx_key = 'f1'")).n], ['ok', 0, null, 0]);
+const rm = (await hist()).find((x) => x.what === 'bank_upload' && x.action === 'delete');
+check('undoing that undo brings the whole save back: rows as they were, the payment and the account', [err(await undo(C, rm.id)), (await one("select count(*)::int n, max(descr) d from bank_transactions where tx_key in ('f1','f2','f3')")), (await one("select count(*)::int n from payments where tx_key = 'f1'")).n, (await one('select bank_account from buildings where id = 1')).bank_account], ['ok', { n: 3, d: 'z' }, 1, '333-444']);
+// an older upload whose rows are partly used: the unused rows go, the used ones stay
+await db.exec("delete from payments where tx_key is not null; delete from bank_transactions; update buildings set bank_account = '333-444' where id = 1");
+await as(C, 'select public.record_bank_rows(1, $1::jsonb, $2)', [JSON.stringify(file), '333-444']);
+const up2 = (await hist()).find((x) => x.what === 'bank_upload' && x.action === 'insert' && !x.undo_of && !x.undone);
+await as(C, 'select public.save_import(1, $1::jsonb)', [JSON.stringify([{ key: 'f2', date: '2026-11-11', desc: 'y', amount: 570, apt: 9, allocations: [{ y: 2026, m: 11, amount: 570 }] }])]);
+check('undoing an upload keeps the rows a record uses and removes the rest',
+  [err(await undo(C, up2.id)), (await one('select string_agg(tx_key, \',\') k from bank_transactions')).k], ['ok', 'f2']);
+check('the history says how many stayed', (await one("select (before->>'kept')::int k from money_log where what = 'bank_upload' and action = 'delete' order by id desc limit 1")).k, 1);
+
 console.log(bad ? `\n${bad} FAILED` : '\nall passed');
 process.exit(bad ? 1 : 0);
