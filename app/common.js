@@ -318,6 +318,13 @@ window.Vaad = (function () {
   const OTHER_BUILDING = 'האדם הזה משויך לבניין אחר. רק מנהל המערכת יכול לשייך אותו גם לבניין הזה.';
   const DB_TEXT = [
     [/belongs to another building/, OTHER_BUILDING],
+    [/changed later/, 'הרשומה השתנתה אחרי השינוי הזה. בטלו קודם את השינוי המאוחר.'],
+    [/already undone/, 'השינוי הזה כבר בוטל'],
+    [/too old to undo/, 'אפשר לבטל שינוי שלכם עד 90 יום אחריו. למנהל המערכת אין הגבלה.'],
+    [/only your own changes/, 'אפשר לבטל רק שינויים שעשיתם בעצמכם'],
+    [/depends on this record/, 'אי אפשר לבטל: יש רשומות אחרות שתלויות בה (למשל תשלומים של הדיירות)'],
+    [/saved from this file/, 'מהקובץ הזה כבר נשמרו תשלומים או הוצאות. בטלו קודם אותם.'],
+    [/cannot be undone|no such change/, 'אי אפשר לבטל את השינוי הזה'],
     [/tied to another building/, 'אי אפשר לערוך אדם שקשור גם לבניין אחר'],
     [/overlap/, 'התאריכים חופפים לדיירות אחרת בדירה'],
     [/already an owner/, 'האדם הזה כבר רשום כבעל הדירה'],
@@ -514,6 +521,7 @@ window.Vaad = (function () {
         return { charges: charges.map((r) => ({ apt: r.apt, y: r.y, m: r.m, reason: r.reason || '', amount: num(r.amount), paid: num(r.paid) })), payments: paid.map((r) => ({ apt: r.apt, amount: num(r.amount), method: r.method || '', date: r.paid_on })) };
       },
       async getMoneyHistory() { return ok(await c.rpc('money_history', { b: B })); },
+      async undoChange(id) { return ok(await c.rpc('undo_change', { b: B, entry: id })); },
       async approvePendingOwner(id, apt) { ok(await c.rpc('approve_pending_owner', { pid: id, a: apt })); },
       async addOwnerPayments(rows) { ok(await c.from('owner_payments').insert(rows.map((p) => ({ building_id: B, collection_id: p.collectionId, apt: p.apt, y: p.y, m: p.m, amount: p.amount, method: p.method, paid_on: p.date || null, note: p.note || null, ref: p.ref || null, src: p.src, tx_key: p.txKey || null })))); },
       async deleteOwnerPayment(id) { ok(await c.from('owner_payments').delete().eq('id', id).eq('building_id', B)); },
@@ -732,6 +740,7 @@ window.Vaad = (function () {
       async addTariff(t) { return { ...t, id: nextId++ }; }, async updateTariff() {}, async deleteTariff() {},
       async addCollection(x) { return { ...x, id: nextId++ }; }, async updateCollection() {}, async deleteCollection() {},
       async getMoneyHistory() { return (await this.load()).history || []; },
+      async undoChange() { throw new Error('בתצוגת ההדגמה אי אפשר לבטל שינויים'); },
       async getMyOwnerAccount() {
         const d = await this.load(); const own = new Set(me.building ? me.building.ownerApts : []);
         return { charges: window.VaadLib.calc.ownerCharges(d).filter((x) => own.has(x.apt)), payments: (d.ownerPayments || []).filter((p) => own.has(p.apt)) };

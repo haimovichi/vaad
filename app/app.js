@@ -895,7 +895,7 @@ $('#sec-tariffs').addEventListener('click', async (e) => {
 
 /* ================= HISTORY OF MONEY CHANGES (written by the database, read only) ================= */
 let HIST = [];
-const H_WHAT = { expenses: ['הוצאה', 1], payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
+const H_WHAT = { pending_payments: ['זיכוי ממתין', 0], bank_upload: ['קובץ בנק', 0], bank_account: ['חשבון הבנק', 0], expenses: ['הוצאה', 1], payments: ['תשלום', 0], owner_payments: ['תשלום בעל דירה', 0], tariffs: ['תעריף', 0], collections: ['גבייה מיוחדת', 1], residents: ['דיירות', 1], owners: ['בעלות', 1], resident_people: ['אדם בדירה', 0] };
 const H_PEOPLE = ['residents', 'owners', 'resident_people'];   // the rest are money
 const H_VERB = { insert: ['נוסף', 'נוספה'], update: ['שונה', 'שונתה'], delete: ['נמחק', 'נמחקה'] };
 const H_FIELD = { held_by: 'התקבל אצל', descr: 'תיאור', d: 'יום', tx_key: 'שורת בנק', source: 'מקור', category: 'קטגוריה', amount: 'סכום', apt: 'דירה', y: 'שנה', m: 'חודש', year: 'שנה', from_month: 'מחודש', reason: 'על מה', apts: 'דירות', payer: 'מי משלם', method: 'אמצעי', paid_on: 'תאריך', note: 'הערה' };
@@ -928,6 +928,13 @@ function peopleText(h) {
   return `${verb} ${name}: דירה ${r.apt}, ${who}${h.action === 'update' ? '' : kind + period}${changed.length ? ` (${changed.join(', ')})` : ''}`;
 }
 function histText(h) {
+  const pre = h.undo_of ? 'ביטול: ' : '';
+  return pre + histLine(h);
+}
+function histLine(h) {
+  if (h.what === 'bank_upload') { const r = h.after || h.before || {}; return h.action === 'insert' ? `הועלה קובץ בנק: ${r.count} שורות חדשות` : `הוסרו שורות קובץ בנק: ${r.count}`; }
+  if (h.what === 'bank_account') return `חשבון הבנק של הבניין: ${(h.before || {}).bank_account || '—'} ← ${(h.after || {}).bank_account || '—'}`;
+  if (h.what === 'pending_payments') { const r = h.after || h.before || {}; return `${H_VERB[h.action][0]} זיכוי ממתין לאישור: ${money(r.amount)} ₪, ${String(r.note || '').replace(/^בנק: /, '')}`; }
   if (H_PEOPLE.includes(h.what)) return peopleText(h);
   const [name, f] = H_WHAT[h.what] || [h.what, 0]; const r = h.after || h.before || {};
   const month = (y, m) => (m ? `${MF[m - 1]} ${y}` : String(y || ''));
@@ -944,10 +951,10 @@ function renderHistory() {
   const apt = +$('#hApt').value; const only = $('#hOnly').checked; const kind = $('#hKind').value;
   const rows = HIST.filter((h) => (!apt || h.apt === apt || ((h.after || h.before || {}).apts || []).includes(apt)) && (!only || h.action !== 'insert')
     && (!kind || (kind === 'people') === H_PEOPLE.includes(h.what)));
-  $('#hTable').innerHTML = '<tr><th>מתי</th><th class="l">מה קרה</th><th class="l">מי</th></tr>' +
-    (rows.length ? rows.map((h) => `<tr><td>${esc(new Date(h.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="l">${h.action === 'delete' ? `<b class="bad">${esc(histText(h))}</b>` : esc(histText(h))}</td><td class="l">${h.who ? `<bdi>${esc(h.who)}</bdi>` : '<span class="mute">ישירות במסד הנתונים</span>'}</td></tr>`).join('')
-      : `<tr><td colspan="3" class="empty">${HIST.length ? 'אין שורות שמתאימות לסינון.' : 'עוד לא נרשמו שינויים.'}</td></tr>`) +
-    (HIST.length >= 1000 ? '<tr><td colspan="3" class="mute">מוצגים 1,000 השינויים האחרונים.</td></tr>' : '');
+  $('#hTable').innerHTML = '<tr><th>מתי</th><th class="l">מה קרה</th><th class="l">מי</th><th></th></tr>' +
+    (rows.length ? rows.map((h) => `<tr class="${h.undone ? 'past' : ''}"><td>${esc(new Date(h.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="l">${h.action === 'delete' && !h.undo_of ? `<b class="bad">${esc(histText(h))}</b>` : esc(histText(h))}${h.undone ? ' <span class="badge b-old">בוטל</span>' : ''}</td><td class="l">${h.who ? `<bdi>${esc(h.who)}</bdi>` : '<span class="mute">ישירות במסד הנתונים</span>'}</td><td>${h.can_undo ? `<button class="g" data-undo="${h.id}" title="ביטול השינוי">${ic('undo')} בטל</button>` : ''}</td></tr>`).join('')
+      : `<tr><td colspan="4" class="empty">${HIST.length ? 'אין שורות שמתאימות לסינון.' : 'עוד לא נרשמו שינויים.'}</td></tr>`) +
+    (HIST.length >= 1000 ? '<tr><td colspan="4" class="mute">מוצגים 1,000 השינויים האחרונים.</td></tr>' : '');
 }
 async function loadHistory() {
   try { HIST = await api('GET', '/api/history'); } catch (e) { toast(e.message); HIST = []; }
@@ -962,6 +969,15 @@ async function loadHistory() {
   renderHistory();
 }
 $('#hApt').onchange = renderHistory; $('#hOnly').onchange = renderHistory; $('#hKind').onchange = renderHistory;
+// undo: the change and everything the same save did; the database refuses when the record changed since, or something depends on it
+$('#hTable').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-undo]'); if (!b) return;
+  const h = HIST.find((x) => String(x.id) === b.dataset.undo); if (!h) return;
+  const same = h.op ? HIST.filter((x) => x.op === h.op && x.id !== h.id) : [];
+  const text = `לבטל את השינוי?\n${histText(h)}` + (same.length ? `\n\nזה חלק משמירה אחת: יבוטלו יחד איתו עוד ${same.length} שינויים:\n${same.slice(0, 8).map((x) => '• ' + histText(x)).join('\n')}${same.length > 8 ? '\n…' : ''}` : '') + '\n\nהביטול יירשם בהיסטוריה, ואפשר לבטל גם אותו.';
+  if (!(await Vaad.ask({ ok: 'בטל את השינוי', text }))) return;
+  try { const r = await api('POST', '/api/history/undo', { id: h.id }); toast(r.undone > 1 ? `בוטלו ${r.undone} שינויים` : 'השינוי בוטל'); await loadHistory(); updatePend(); } catch (err) { toast(err.message); }
+});
 
 /* ================= WAITING PAYMENTS: the counter on the home screen (they are approved on the bank movements screen) ================= */
 function updatePend() {

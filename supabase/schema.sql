@@ -1097,7 +1097,7 @@ end $$;
 drop function if exists public.record_bank_rows(bigint, jsonb);
 create or replace function public.record_bank_rows(b bigint, rows jsonb, acct text default null) returns int
 language plpgsql security definer set search_path = public as $$
-declare r jsonb; n int := 0; c int; have text;
+declare r jsonb; n int := 0; c int; have text; added text[] := '{}';
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   select public.account_digits(bank_account) into have from public.buildings where id = b;
@@ -1112,7 +1112,12 @@ begin
             r -> 'raw', public.me())
     on conflict (building_id, tx_key) do nothing;
     get diagnostics c = row_count; n := n + c;
+    if c = 1 then added := added || (r ->> 'key'); end if;
   end loop;
+  if n > 0 then   -- the upload is in the history: undoing it removes these rows
+    insert into public.money_log (building_id, who, what, action, after, op)
+    values (b, public.me(), 'bank_upload', 'insert', jsonb_build_object('keys', to_jsonb(added), 'count', n, 'account', acct), txid_current());
+  end if;
   return n;
 end $$;
 
@@ -1125,6 +1130,9 @@ begin
   if exists (select 1 from public.buildings where id = b and bank_account is not null) and not public.is_super() then
     raise exception 'the bank account is already set' using errcode = '42501';
   end if;
+  insert into public.money_log (building_id, who, what, action, before, after, op)
+  select b, public.me(), 'bank_account', 'update', jsonb_build_object('bank_account', x.bank_account), jsonb_build_object('bank_account', btrim(acct)), txid_current()
+    from public.buildings x where x.id = b;
   update public.buildings set bank_account = btrim(acct) where id = b;
 end $$;
 
@@ -1561,6 +1569,13 @@ create table if not exists public.money_log (
   apt int, before jsonb, after jsonb
 );
 create index if not exists money_log_building_idx on public.money_log(building_id, id desc);
+-- op: the database transaction of the change, so that everything one save did is undone together; undo_of: the entry an undo reverses
+alter table public.money_log add column if not exists op bigint;
+alter table public.money_log add column if not exists undo_of bigint;
+create index if not exists money_log_op_idx on public.money_log(building_id, op);
+create index if not exists money_log_undo_idx on public.money_log(undo_of) where undo_of is not null;
+-- an upload of a bank file and the setting of the building's bank account are recorded too (they are undone with the history)
+alter table public.money_log drop constraint if exists money_log_what_chk;
 alter table public.money_log enable row level security;
 revoke all on public.money_log from anon, authenticated;
 
@@ -1572,15 +1587,15 @@ begin
   if tg_op <> 'DELETE' then n := to_jsonb(new); end if;
   if o = n then return null; end if;
   r := coalesce(n, o);
-  insert into public.money_log (building_id, who, what, action, apt, before, after)
-  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), (r ->> 'apt')::int, o, n);
+  insert into public.money_log (building_id, who, what, action, apt, before, after, op, undo_of)
+  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), (r ->> 'apt')::int, o, n, txid_current(), nullif(current_setting('vaad.undo_of', true), '')::bigint);
   return null;
 end $$;
 revoke all on function public.log_money() from public, anon, authenticated;
 do $$
 declare t text;
 begin
-  foreach t in array array['payments','owner_payments','tariffs','collections','expenses'] loop
+  foreach t in array array['payments','owner_payments','tariffs','collections','expenses','pending_payments'] loop
     execute format('drop trigger if exists log_money on public.%I', t);
     execute format('create trigger log_money after insert or update or delete on public.%I for each row execute function public.log_money()', t);
   end loop;
@@ -1614,8 +1629,8 @@ begin
   end if;
   if o is not null then o := o || jsonb_build_object('names', public.person_names(o)); end if;
   if n is not null then n := n || jsonb_build_object('names', public.person_names(n)); end if;
-  insert into public.money_log (building_id, who, what, action, apt, before, after)
-  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), a, o, n);
+  insert into public.money_log (building_id, who, what, action, apt, before, after, op, undo_of)
+  values ((r ->> 'building_id')::bigint, public.me(), tg_table_name, lower(tg_op), a, o, n, txid_current(), nullif(current_setting('vaad.undo_of', true), '')::bigint);
   return null;
 end $$;
 revoke all on function public.log_people() from public, anon, authenticated;
@@ -1629,16 +1644,111 @@ begin
 end $$;
 
 -- the history of building b, newest first, for whoever manages it. The super user stays unnamed to everyone else.
+drop function if exists public.money_history(bigint, int);
 create or replace function public.money_history(b bigint, lim int default 1000)
-returns table (id bigint, at timestamptz, who text, what text, action text, apt int, before jsonb, after jsonb)
+returns table (id bigint, at timestamptz, who text, what text, action text, apt int, before jsonb, after jsonb, op bigint, undo_of bigint, undone boolean, can_undo boolean)
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
   return query
     select l.id, l.at,
            case when not public.is_super() and exists (select 1 from public.super_users s where s.email = l.who) then 'מנהל המערכת' else l.who end,
-           l.what, l.action, l.apt, l.before, l.after
+           l.what, l.action, l.apt, l.before, l.after, l.op, l.undo_of,
+           exists (select 1 from public.money_log u where u.undo_of = l.id),
+           public.may_undo(l.who, l.at) and not exists (select 1 from public.money_log u where u.undo_of = l.id)
       from public.money_log l where l.building_id = b order by l.id desc limit lim;
+end $$;
+
+-- ---------- undoing a change from the history ----------
+-- Who may undo an entry: the super user any of them; whoever manages the building their own, for 90 days.
+create or replace function public.may_undo(who text, at timestamptz) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_super() or (who <> '' and who = public.me() and at > now() - interval '90 days')
+$$;
+
+-- Undo entry e of building b's history, with everything the same save did (its operation). Each change is reversed only if the record is still
+-- exactly as that change left it, and only if nothing depends on it; otherwise nothing is undone. The undo is itself recorded (undo_of), so it
+-- can be undone in turn. A bank row whose records are undone counts as not recorded again (the next import offers it). Returns how many entries.
+create or replace function public.undo_change(b bigint, entry bigint) returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  e record; x record; acc record; cur jsonb; cols text; vals text; rid bigint; keys text[]; touched text[] := '{}'; k text; n int := 0;
+  tables constant text[] := array['payments','owner_payments','tariffs','collections','expenses','pending_payments','residents','owners','resident_people'];
+begin
+  if not public.can_manage(b) then raise exception 'not allowed' using errcode = '42501'; end if;
+  select * into e from public.money_log l where l.id = entry and l.building_id = b;
+  if not found then raise exception 'no such change'; end if;
+  if not public.may_undo(e.who, e.at) then
+    raise exception '%', case when e.who <> public.me() then 'only your own changes can be undone' else 'too old to undo' end using errcode = '42501';
+  end if;
+  for x in select * from public.money_log l where l.building_id = b and (l.id = e.id or (e.op is not null and l.op = e.op)) order by l.id desc loop
+    if exists (select 1 from public.money_log u where u.undo_of = x.id) then raise exception 'already undone'; end if;
+    if not public.may_undo(x.who, x.at) then raise exception 'only your own changes can be undone' using errcode = '42501'; end if;
+    perform set_config('vaad.undo_of', x.id::text, true);
+    perform set_config('vaad.merge', 'on', true);   -- an expense may be put back as it was
+    if x.what = any(tables) then
+      rid := coalesce((x.after ->> 'id')::bigint, (x.before ->> 'id')::bigint);
+      execute format('select to_jsonb(t) from public.%I t where t.id = $1', x.what) into cur using rid;
+      -- compared on the fields the entry recorded (a column added since then is not a change)
+      if x.action in ('insert', 'update') and (cur is null or (select jsonb_object_agg(j, cur -> j) from jsonb_object_keys(x.after - 'names') j) <> (x.after - 'names')) then raise exception 'changed later'; end if;
+      if x.action = 'delete' and cur is not null then raise exception 'changed later'; end if;
+      if x.what = 'residents' and x.action = 'insert' and exists (select 1 from public.payments p where p.building_id = b and p.key = cur ->> 'key') then
+        raise exception 'something depends on this record';
+      end if;
+      if x.action = 'insert' then
+        execute format('delete from public.%I where id = $1', x.what) using rid;
+      elsif x.action = 'update' then
+        select string_agg(quote_ident(j), ', '), string_agg('r.' || quote_ident(j), ', ') into cols, vals
+          from jsonb_object_keys(x.before - 'names' - 'id') j where j in (select column_name from information_schema.columns where table_schema = 'public' and table_name = x.what);
+        execute format('update public.%I t set (%s) = (select %s from jsonb_populate_record(null::public.%I, $1) r) where t.id = $2', x.what, cols, vals, x.what) using x.before - 'names', rid;
+      else
+        execute format('insert into public.%I overriding system value select * from jsonb_populate_record(null::public.%I, $1)', x.what, x.what) using x.before - 'names';
+      end if;
+      touched := touched || array_remove(array[x.before ->> 'tx_key', x.after ->> 'tx_key'], null);
+    elsif x.what = 'bank_upload' then
+      keys := array(select jsonb_array_elements_text(x.after -> 'keys'));
+      if exists (select 1 from public.payments p where p.building_id = b and p.tx_key = any(keys))
+         or exists (select 1 from public.owner_payments p where p.building_id = b and p.tx_key = any(keys))
+         or exists (select 1 from public.pending_payments p where p.building_id = b and p.tx_key = any(keys))
+         or exists (select 1 from public.expenses p where p.building_id = b and p.tx_key = any(keys)) then
+        raise exception 'records were saved from this file: undo them first';
+      end if;
+      delete from public.bank_transactions where building_id = b and tx_key = any(keys);
+      insert into public.money_log (building_id, who, what, action, before, op, undo_of) values (b, public.me(), 'bank_upload', 'delete', x.after, txid_current(), x.id);
+      touched := touched || keys;
+      -- the bank account that was set for this building's first file goes with it
+      if not exists (select 1 from public.bank_transactions where building_id = b) then
+        select * into acc from public.money_log l where l.building_id = b and l.what = 'bank_account' and l.before ->> 'bank_account' is null
+           and not exists (select 1 from public.money_log u where u.undo_of = l.id) order by l.id desc limit 1;
+        if found and (select bank_account from public.buildings where id = b) is not distinct from acc.after ->> 'bank_account' then
+          update public.buildings set bank_account = null where id = b;
+          insert into public.money_log (building_id, who, what, action, before, after, op, undo_of)
+          values (b, public.me(), 'bank_account', 'update', acc.after, acc.before, txid_current(), acc.id);
+        end if;
+      end if;
+    elsif x.what = 'bank_account' then
+      if (select bank_account from public.buildings where id = b) is distinct from x.after ->> 'bank_account' then raise exception 'changed later'; end if;
+      update public.buildings set bank_account = x.before ->> 'bank_account' where id = b;
+      insert into public.money_log (building_id, who, what, action, before, after, op, undo_of) values (b, public.me(), 'bank_account', 'update', x.after, x.before, txid_current(), x.id);
+    else
+      raise exception 'this change cannot be undone';
+    end if;
+    n := n + 1;
+  end loop;
+  perform set_config('vaad.undo_of', '', true);
+  perform set_config('vaad.merge', '', true);
+  -- a bank row that no record uses any more is offered again by the next import
+  foreach k in array coalesce((select array_agg(distinct t) from unnest(touched) t), '{}') loop
+    continue when k is null;
+    continue when exists (select 1 from public.payments p where p.building_id = b and p.tx_key = k)
+               or exists (select 1 from public.owner_payments p where p.building_id = b and p.tx_key = k)
+               or exists (select 1 from public.pending_payments p where p.building_id = b and p.tx_key = k)
+               or exists (select 1 from public.expenses p where p.building_id = b and p.tx_key = k);
+    update public.meta set value = value - k where building_id = b and name = 'bankSeen';
+    update public.meta m set value = m.value - (extract(year from t.tx_date)::int || '|' || substring(t.ref from '^\d+')::int)
+      from public.bank_transactions t where m.building_id = b and m.name = 'refSeen' and t.building_id = b and t.tx_key = k and substring(t.ref from '^\d+') is not null;
+  end loop;
+  return n;
 end $$;
 
 -- The steps of one save of a person (details, apartments, roles) as ONE transaction: all of them happen or none does. ops is a list
@@ -1738,7 +1848,7 @@ declare f record;
 begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
            where n.nspname = 'public' and p.proname in
-             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','apply_ops','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','money_history','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
+             ('me','my_uid','user_for_email','is_super','is_manager_of','has_role','can_manage','can_see_board','is_member_any','apt_payments','my_snapshot','my_collections','my_owner_charges','my_owner_payments','apt_tenants','create_building','apply_ops','payer_key','match_payer','split_payment','save_pending_credits','approve_pending','approve_pending_owner','ignore_pending','propose_credits','save_import','record_bank_rows','set_bank_account','money_history','undo_change','building_counts','delete_building','add_tenancy','add_household_member','remove_household_member','end_tenancy','edit_person','sync_person_login','add_owner','remove_owner','end_owner','edit_tenancy','remove_tenancy','edit_owner','delete_person')
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
@@ -1746,6 +1856,7 @@ begin
 end $$;
 revoke all on function public.tariff_due(bigint, int, int, int) from public, anon, authenticated;   -- internal helpers
 revoke all on function public.building_start(bigint) from public, anon, authenticated;
+revoke all on function public.may_undo(text, timestamptz) from public, anon, authenticated;
 revoke all on function public.collector_of(bigint, text) from public, anon, authenticated;
 revoke all on function public.my_periods(bigint) from public, anon, authenticated;
 revoke all on function public.owner_lives(bigint, int, int) from public, anon, authenticated;
