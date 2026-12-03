@@ -54,16 +54,17 @@
       <div class="mute" id="impInfo">פתיחת קובץ לא שומרת דבר: שורות הבנק והתשלומים שבחרתם נשמרים יחד רק בלחיצה על שמירה. שורות שכבר נרשמו מדולגות.</div>
     </div>
     <div class="box hide" id="cashCard"><div class="pad"><b>מזומן שטרם הגיע לחשבון הבניין</b><div class="mute">תשלומי מזומן שנרשמו אצל חבר ועד או מנהל, ועוד לא הועברו בבנק. כשההעברה תגיע בקובץ הבנק היא תותאם אליהם.</div></div><table class="t" id="cashTable"></table></div>
-    <div class="box hide" id="impCard"><div class="pad"><b>הפקדות חדשות מהקובץ</b> </div><table class="t fold" id="impTable"></table></div>
-    <div class="box hide" id="mrgCard"><div class="pad"><b>רשומות שכבר קיימות ויושלמו לפי הבנק</b><div class="mute">לא נוספות רשומות כפולות: הרשומה הקיימת מקבלת את הפרטים מהבנק (אסמכתא, תאריך, סכום מדויק).</div></div><table class="t fold" id="mrgTable"></table></div>
-    <div class="box hide" id="expCard"><div class="pad"><b>חיובים בבנק שיירשמו כהוצאות</b></div><table class="t" id="expTable"></table></div>
-    <div class="row hide" id="impActions"><button class="b" id="commit">שמור את הנבחרות</button> <button class="g" id="impCancel">ביטול, בלי לשמור</button></div>
+    <div class="box hide" id="impCard"><div class="pad"><b>הפקדות שצריכות החלטה (<span id="impNeed"></span>)</b><div class="mute">לא ברור בוודאות של מי ההפקדה. בחרו דירה, או השאירו בלי דירה והיא תמתין לאישור הוועד.</div></div><table class="t fold imp" id="impTable"></table></div>
+    <details class="box hide" id="impSureCard"><summary class="pad"><b>הפקדות שזוהו אוטומטית (<span id="impSureN"></span>)</b> <span class="mute">פתחו כדי לבדוק או לשנות</span></summary><table class="t fold imp" id="impSureTable"></table></details>
+    <details class="box hide" id="mrgCard"><summary class="pad"><b>רשומות קיימות שיושלמו לפי הבנק (<span id="mrgN"></span>)</b> <span class="mute">לא נוספות רשומות כפולות: הרשומה הקיימת מקבלת את הפרטים מהבנק</span></summary><table class="t fold" id="mrgTable"></table></details>
+    <details class="box hide" id="expCard"><summary class="pad"><b>חיובים שיירשמו כהוצאות (<span id="expN"></span>)</b></summary><table class="t" id="expTable"></table></details>
+    <div class="row hide" id="impActions"><span class="mute" id="impCount"></span><button class="b" id="commit">שמור את הנבחרות</button> <button class="g" id="impCancel">ביטול, בלי לשמור</button></div>
     <div class="box pad" id="bankFilters">
       <div class="row"><select id="bYear" aria-label="שנה"></select><select id="bMonth" aria-label="חודש"></select><select id="bKind" aria-label="מה קרה"></select><select id="bDir" aria-label="הכנסות והוצאות"><option value="">הכנסות והוצאות</option><option value="in">הכנסות</option><option value="out">הוצאות</option></select><input id="bQ" type="search" placeholder="חפש בתיאור או באסמכתא" style="width:200px;margin:0"></div>
       <div id="bBal" style="margin-bottom:4px"></div>
       <div class="mute" id="bTotal"></div>
     </div>
-    <div class="box" id="bankBox" style="overflow:auto"><table class="t fold" id="bankTable"></table></div>
+    <div class="box" id="bankBox"><table class="t fold" id="bankTable"></table></div>
   </section>
 
   <!-- ===== expenses: what the building spent (read-only: they come from the workbook and the bank report) ===== -->

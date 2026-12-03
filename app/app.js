@@ -424,88 +424,193 @@ $('#sec-home').addEventListener('click', async (e) => {
   openId = openId === c.dataset.id ? null : c.dataset.id; renderHome();
 });
 
-/* ================= BANK FILE UPLOAD (review panel on the bank movements screen) ================= */
+/* ================= BANK FILE UPLOAD (tnuot: the review of an open file; nothing is stored until the save) ================= */
 let IMP = null; let FILE = null;
+const MCACHE = new Map();   // months of a tenancy around a date: due and still open
 $('#bankFile').onchange = (e) => { FILE = e.target.files[0]; preview(); };
+// while a file is under review, the stored rows and their filters step aside
+const reviewing = (on) => { $('#sec-bank').classList.toggle('reviewing', !!on); stickTops(); };
 // a file that is not loaded: say why where it stays visible, and forget it
 function rejectFile(msg) {
-  FILE = null; $('#bankFile').value = ''; IMP = null;
-  $('#impCard').classList.add('hide'); $('#expCard').classList.add('hide'); $('#impActions').classList.add('hide');
+  FILE = null; $('#bankFile').value = ''; IMP = null; reviewing(false);
+  ['#impCard', '#impSureCard', '#expCard', '#mrgCard', '#impActions'].forEach((s) => $(s).classList.add('hide'));
   $('#impInfo').innerHTML = `<b class="bad">${esc(msg)}</b>`; toast(msg);
 }
 async function preview() {
   if (!FILE) return;
   const buf = await FILE.arrayBuffer();
+  MCACHE.clear();
   try { IMP = await api('POST', '/api/import/preview', buf); } catch (e) { return rejectFile(e.message); }
   if (IMP.needAccount) {   // the building has no bank account yet: the file's account becomes the building's account only if the user confirms it
     const a = IMP.needAccount;
     if (!(await Vaad.ask({ ok: 'קבע וטען', text: `לבניין עוד לא הוגדר חשבון בנק.\nהקובץ שייך לחשבון ${a.number}${a.name ? `\n(${a.name})` : ''}.\nלקבוע אותו כחשבון הבנק של הבניין ולטעון את הקובץ?\nהחשבון ייקבע רק כשתשמרו.` }))) return rejectFile('הקובץ לא נטען: חשבון הבנק של הבניין לא הוגדר.');
     try { IMP = await api('POST', `/api/import/preview?account=${encodeURIComponent(a.number)}`, buf); } catch (e) { return rejectFile(e.message); }
   }
-  // a credit the server is not sure about waits for approval unless an apartment is picked here: the suggestion is only shown
-  for (const it of IMP.items) if (!it.sure) { it.suggest = it.apt; it.apt = null; it.tenancy = null; it.tenant = ''; it.allocations = []; }
+  // a credit the server is sure about goes to its apartment; any other waits for approval unless an apartment is picked here
+  for (const it of IMP.items) {
+    it.suggest = it.sure ? null : it.apt; it.sel = true; it.learn = false; it.manual = false; it.open = false;
+    it.pick = it.sure ? String(it.apt) : '';
+    it.lines = it.sure ? [{ apt: it.apt, tenancy: it.tenancy, tenant: it.tenant, amount: it.amount, allocations: it.allocations }] : null;
+  }
   const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
-  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות, נקראו מהשורה הראשונה · רשומות ושלמות: ${IMP.known}${IMP.ignored ? ' · מדולגות: ' + IMP.ignored : ''} · יושלמו לפי הבנק: ${nMerge} · הפקדות חדשות לבדיקה: ${IMP.items.length} · חיובים חדשים להוצאות: ${IMP.expenses.length}${IMP.newRows ? ` · שורות בנק חדשות: ${IMP.newRows}` : ''}${IMP.items.length || IMP.expenses.length || nMerge || IMP.newRows ? '. עד השמירה לא נשמר דבר.' : ''}`;
+  const todo = IMP.items.length || IMP.expenses.length || nMerge || IMP.newRows;
+  $('#impInfo').textContent = `בקובץ ${IMP.total} תנועות, נקראו מהשורה הראשונה · רשומות ושלמות: ${IMP.known}${IMP.ignored ? ' · מדולגות: ' + IMP.ignored : ''}${IMP.newRows ? ` · שורות בנק חדשות: ${IMP.newRows}` : ''}${todo ? '. עד השמירה לא נשמר דבר.' : '. אין בו מה לשמור.'}`;
+  reviewing(todo);
   renderImp();
   await loadBank();
 }
 const allocText = (a) => a.map((x) => `${x.m}/${x.y}:${x.amount}`).join(', ');
 function parseAlloc(t) { return t.split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const m = /^(\d{1,2})\/(\d{4}):(\d+(?:\.\d+)?)$/.exec(s); if (!m) throw new Error('פורמט חלוקה: 9/2026:570, 10/2026:570'); return { m: +m[1], y: +m[2], amount: +m[3] }; }); }
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// who lived in an apartment in the month of a bank row (both, when it changed that month)
+function aptLabel(a, date) {
+  const [y, m] = date.split('-').map(Number); const idx = calc.mi(y, m);
+  const names = calc.tenancies(DB).filter((t) => t.apt === a && t.from <= idx && idx <= t.to).map((t) => calc.joinNames(calc.householdOf(t.resident)).join(', '));
+  return names.length ? `${a} · ${names.join(' / ')}` : `${a}`;
+}
+function aptOptions(date, sel, first) {
+  const apts = DB.apartments.map((a) => a.apt).sort((x, y) => x - y);
+  const order = first ? [first, ...apts.filter((a) => a !== first)] : apts;
+  return order.map((a) => `<option value="${a}"${String(a) === String(sel) ? ' selected' : ''}>${esc(aptLabel(a, date))}${a === first ? ' (הצעה)' : ''}</option>`).join('');
+}
+function monthsText(al) {
+  const by = new Map();
+  for (const a of [...al].sort((p, q) => p.y - q.y || p.m - q.m)) { if (!by.has(a.y)) by.set(a.y, []); by.get(a.y).push(a.m); }
+  return [...by].map(([y, ms]) => `${ms.join(', ')}/${y}`).join(' · ') || '—';
+}
+function rowSummary(it) {
+  if (it.pick === 'ignore') return '<span class="mute">תדולג</span>';
+  if (it.pick === 'cash') return 'מקושר לתשלומי המזומן';
+  if (!it.lines) return '<span class="mute">ימתין לאישור הוועד</span>';
+  const s = it.lines.length > 1 || it.pick === 'split' ? it.lines.map((l) => `${l.apt || '?'}: ${fmt2(l.amount)}`).join(' · ') : monthsText(it.lines[0].allocations);
+  return `${esc(s)} <button class="g det" type="button">${it.open ? 'סגור' : 'פרטים'}</button>`;
+}
+// what is still to place: every month amount of every apartment against the amount in the bank
+function totText(it) {
+  const placed = round2(it.lines.reduce((s, l) => s + l.allocations.reduce((t, a) => t + a.amount, 0), 0));
+  const left = round2(it.amount - placed);
+  return left === 0 ? `<b class="good">חולקו כל ${fmt2(it.amount)} ₪</b>` : `<b class="bad">חולקו ${fmt2(placed)} מתוך ${fmt2(it.amount)} ₪ · ${left > 0 ? 'נותרו' : 'עודף של'} ${fmt2(Math.abs(left))} ₪</b>`;
+}
+// one apartment's months: from the oldest open month (up to a year back) to a little after the payment; the debt of each, and what goes to it
+function monthCells(l, date) {
+  const [y, m] = date.split('-').map(Number); const tx = calc.mi(y, m);
+  const al = new Map(l.allocations.map((a) => [calc.mi(a.y, a.m), a.amount]));
+  const info = new Map((l.info ? l.info.months : []).map((x) => [calc.mi(x.y, x.m), x]));
+  const open = [...info].filter(([i, x]) => x.open > 0 && i >= tx - 12).map(([i]) => i);
+  const lo = Math.min(tx, ...open, ...al.keys()); const hi = Math.min(tx + 24, Math.max(tx + 2, ...al.keys()));
+  let out = '';
+  for (let i = lo; i <= hi; i++) {
+    const x = info.get(i); const d = calc.fromMi(i); const v = al.get(i) || '';
+    out += `<label class="mchip${v ? ' on' : ''}${i === tx ? ' tx' : ''}"><b>${d.m}/${String(d.y).slice(2)}</b><span class="mute">${x ? (x.open > 0 ? 'חוב ' + fmt2(x.open) : 'שולם') : '—'}</span><input class="mamt" inputmode="decimal" data-mi="${i}" value="${v}" aria-label="סכום לחודש ${d.m}/${d.y}"></label>`;
+  }
+  return `<div class="mgrid">${out}</div>`;
+}
+function detailHtml(it) {
+  const split = it.lines.length > 1 || it.pick === 'split';
+  const lines = it.lines.map((l, j) => `<div class="ln" data-j="${j}">${split
+    ? `<div class="row"><select class="lapt" aria-label="דירה"><option value="">דירה</option>${aptOptions(it.date, l.apt)}</select> <input class="lamt" inputmode="decimal" style="width:90px;margin:0" value="${l.amount || ''}" aria-label="סכום לדירה"> ₪${it.lines.length > 2 ? ' <button class="g lrm" type="button" title="הסר את הדירה">✕</button>' : ''}</div>`
+    : `<div class="mute">${esc(l.tenant || '')}</div>`}${l.apt ? monthCells(l, it.date) : ''}</div>`).join('');
+  return `${lines}${split ? '<button class="g ladd" type="button">+ עוד דירה</button>' : ''}<div class="mtot">${totText(it)}</div>`;
+}
+function impRow(it, i) {
+  const opts = `<option value="">— בלי דירה (ימתין לאישור)</option><option value="ignore"${it.pick === 'ignore' ? ' selected' : ''}>התעלם</option>${aptOptions(it.date, it.pick, it.suggest)}<option value="split"${it.pick === 'split' ? ' selected' : ''}>פיצול בין כמה דירות</option>${it.cash ? `<option value="cash"${it.pick === 'cash' ? ' selected' : ''}>קשר למזומן שנרשם (דירות ${it.cash.apts.join(', ')})</option>` : ''}`;
+  const note = esc(it.how) + (it.sure ? '' : (it.how.includes('חיוב בעלים') ? ' · לתשלום של בעל הדירה השאירו בלי דירה ואשרו אחר כך' : '') + (it.candidates.length ? ` · דירות אפשריות: ${it.candidates.join(', ')}` : ''));
+  const one = it.lines && it.lines.length === 1 && it.pick !== 'split';
+  return `<tr class="${it.sure ? '' : 'warn'}" data-i="${i}">
+    <td><input type="checkbox" class="sel" aria-label="לשמור את השורה"${it.sel ? ' checked' : ''}></td>
+    <td class="l">${esc(it.desc.slice(0, 70))}<div class="mute">${fdate(it.date)} · ${note}</div></td>
+    <td class="n">${fmt2(it.amount)}</td>
+    <td class="l"><select class="apt" aria-label="דירה">${opts}</select>${it.manual && one ? `<label class="mute lrn"><input type="checkbox" class="learn"${it.learn ? ' checked' : ''}> זכור את המשלם לדירה זו</label>` : ''}</td>
+    <td class="l sumc">${rowSummary(it)}</td></tr>` +
+    (it.open && it.lines ? `<tr class="xr" data-d="${i}"><td colspan="5">${detailHtml(it)}</td></tr>` : '');
+}
+async function monthsOf(apt, date) {
+  const k = apt + '|' + date;
+  if (!MCACHE.has(k)) MCACHE.set(k, await api('GET', `/api/months?apt=${apt}&date=${date}`));
+  return MCACHE.get(k);
+}
+// an apartment and an amount: who lived there, the months it goes to (the oldest debt first, as the server would), and the months around
+async function fillLine(it, l) {
+  l.info = null; l.allocations = []; l.tenancy = null; l.tenant = '';
+  if (!l.apt) return;
+  l.info = await monthsOf(l.apt, it.date);
+  if (!(l.amount > 0)) return;
+  const r = await api('GET', `/api/allocate?apt=${l.apt}&amount=${l.amount}&date=${it.date}`);
+  l.tenancy = r.key; l.tenant = r.tenant; l.allocations = r.allocations;
+}
+async function ensureInfo(it) { for (const l of it.lines || []) if (l.apt && !l.info) l.info = await monthsOf(l.apt, it.date); }
+function redraw(i) {
+  const tr = $(`#sec-bank tr[data-i="${i}"]`); const d = $(`#sec-bank tr[data-d="${i}"]`);
+  if (d) d.remove();
+  tr.insertAdjacentHTML('afterend', impRow(IMP.items[i], i)); tr.remove(); countSel();
+}
+function countSel() {
+  const n = (IMP ? IMP.items.filter((it) => it.sel).length : 0) + $$('#sec-bank .xsel:checked, #sec-bank .msel:checked').length;
+  $('#impCount').textContent = `${n} נבחרו`;
+}
 function renderImp() {
   const nMerge = IMP.merges.length + IMP.expenseMerges.length + IMP.feeReplace.length;
-  $('#impCard').classList.toggle('hide', !IMP.items.length); $('#impActions').classList.toggle('hide', !IMP.items.length && !IMP.expenses.length && !nMerge && !IMP.newRows);
-  $('#expCard').classList.toggle('hide', !IMP.expenses.length);
-  $('#mrgCard').classList.toggle('hide', !nMerge);
+  const rows = IMP.items.map((it, i) => [it, i]); const unsure = rows.filter(([it]) => !it.sure); const sure = rows.filter(([it]) => it.sure);
+  const head = '<tr><th>' + ic('check') + '</th><th class="l">תיאור</th><th>סכום</th><th class="l">דירה</th><th class="l">חודשים</th></tr>';
+  $('#impCard').classList.toggle('hide', !unsure.length); $('#impSureCard').classList.toggle('hide', !sure.length);
+  $('#impNeed').textContent = unsure.length; $('#impSureN').textContent = sure.length;
+  $('#impTable').innerHTML = head + unsure.map(([it, i]) => impRow(it, i)).join('');
+  $('#impSureTable').innerHTML = head + sure.map(([it, i]) => impRow(it, i)).join('');
+  $('#mrgCard').classList.toggle('hide', !nMerge); $('#mrgN').textContent = nMerge;
   const mrgRow = (kind, i, cells) => `<tr data-m="${kind}:${i}"><td><input type="checkbox" class="msel" checked></td>${cells}</tr>`;
   $('#mrgTable').innerHTML = '<tr><th>' + ic('check') + '</th><th class="hn">תאריך</th><th class="l">מה יקרה</th><th>סכום</th></tr>' +
     IMP.merges.map((m, i) => mrgRow('p', i, `<td class="hn">${fdate(m.date)}</td><td class="l">${esc(m.desc.slice(0, 70))}<div class="mute">דירה ${m.apt}${m.tenant ? ' · ' + esc(m.tenant) : ''} · ${m.how === 'fill' ? 'רשום, יושלם' : 'רשום מקודם, יקושר לבנק'} (${esc(m.months.join(', '))})${m.fill && m.fill.ref ? ' · אסמכתא ' + esc(m.fill.ref) : ''}</div></td><td>${fmt(m.amount)}</td>`)).join('') +
     IMP.expenseMerges.map((m, i) => mrgRow('e', i, `<td class="hn">${fdate(m.date)}</td><td class="l">${esc(m.desc.slice(0, 70))}<div class="mute">הוצאה קיימת${m.was.category ? ' (' + esc(m.was.category) + ')' : ''}: ${fmt2(m.was.amount)} ₪ → ${fmt2(m.amount)} ₪ לפי הבנק</div></td><td>${fmt2(m.amount)}</td>`)).join('') +
     IMP.feeReplace.map((m, i) => mrgRow('f', i, `<td class="hn">${String(m.ym % 100).padStart(2, '0')}/${Math.floor(m.ym / 100)}</td><td class="l">שורת העמלות החודשית מהקובץ הישן (${fmt2(m.total)} ₪) תוחלף בשורות העמלה מהבנק (${fmt2(m.bank)} ₪)</td><td>${fmt2(m.total)}</td>`)).join('');
+  $('#expCard').classList.toggle('hide', !IMP.expenses.length); $('#expN').textContent = IMP.expenses.length;
   $('#expTable').innerHTML = '<tr><th>' + ic('check') + '</th><th>תאריך</th><th class="l">תיאור בבנק</th><th>סכום</th></tr>' +
-    IMP.expenses.map((x, i) => `<tr data-x="${i}"><td><input type="checkbox" class="xsel" checked></td><td>${fdate(x.date)}</td><td class="l">${esc(x.desc.slice(0, 90))}</td><td class="n">${fmt(x.amount)} ₪</td></tr>`).join('');
-  $('#impTable').innerHTML = '<tr><th>' + ic('check') + '</th><th class="hn">תאריך</th><th class="l">תיאור</th><th>סכום</th><th>דירה</th><th class="l opt">חלוקה לחודשים</th><th class="opt">זכור</th></tr>' +
-    IMP.items.map((it, i) => `<tr class="${it.sure ? '' : 'warn'}" data-i="${i}">
-    <td><input type="checkbox" class="sel" checked></td>
-    <td class="hn">${it.date.split('-').reverse().join('/')}</td>
-    <td class="l">${esc(it.desc.slice(0, 70))}<div class="nw mute">${it.date.split('-').reverse().join('/')}</div><div class="mute">${esc(it.how)}${it.sure ? '' : ' — ימתין לאישור הוועד' + (it.how.includes('חיוב בעלים') ? ' · לתשלום של בעל הדירה השאירו בלי דירה ואשרו אחר כך' : '') + (it.suggest ? ` · הצעה: דירה ${it.suggest}` : '') + (it.candidates.length ? ` · דירות אפשריות: ${it.candidates.join(', ')}` : '')}</div></td>
-    <td>${fmt(it.amount)}</td>
-    <td><select class="apt"><option value="">—</option><option value="ignore">התעלם</option><option value="split"${it.splits ? ' selected' : ''}>פיצול בין דירות</option>${it.cash ? `<option value="cash"${it.mode === 'cash' ? ' selected' : ''}>קשר למזומן שנרשם (דירות ${it.cash.apts.join(', ')})</option>` : ''}${IMP.apartments.map((a) => `<option ${a == it.apt ? 'selected' : ''}>${a}</option>`).join('')}</select><input class="spl${it.splits ? '' : ' hide'}" style="width:170px;margin-top:4px" placeholder="3:570, 5:570" value="${it.splits ? it.splits.map((s) => s.apt + ':' + s.amount).join(', ') : ''}" dir="ltr"><div class="mute who2">${esc(it.mode === 'cash' ? 'מקושר לתשלומי המזומן' : it.splits ? it.splits.map((s) => s.apt + ': ' + (s.tenant || '')).join(' · ') : it.tenant || '')}</div></td>
-    <td class="l opt"><input class="al" style="width:230px" value="${allocText(it.allocations)}"></td>
-    <td class="opt"><input type="checkbox" class="learn" title="זכור את הקישור הזה לפעם הבאה"></td></tr>`).join('');
+    IMP.expenses.map((x, i) => `<tr data-x="${i}"><td><input type="checkbox" class="xsel" checked></td><td>${fdate(x.date)}</td><td class="l">${esc(x.desc.slice(0, 90))}</td><td class="n">${fmt2(x.amount)} ₪</td></tr>`).join('');
+  $('#impActions').classList.toggle('hide', !(IMP.items.length || IMP.expenses.length || nMerge || IMP.newRows));
+  countSel();
 }
-$('#impTable').onchange = async (e) => {
-  const tr = e.target.closest('tr'); if (!tr || !tr.dataset.i) return; const it = IMP.items[tr.dataset.i];
-  if (e.target.classList.contains('spl')) {   // a credit shared by several apartments: "3:570, 5:570"
-    try {
-      const parts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const m = /^(\d{1,3})\s*:\s*(\d+(?:\.\d+)?)$/.exec(s); if (!m) throw new Error('פורמט: 3:570, 5:570'); return { apt: +m[1], amount: +m[2] }; });
-      if (!parts.length) throw new Error('כתבו דירה:סכום');
-      if (Math.abs(parts.reduce((a, x) => a + x.amount, 0) - it.amount) > 0.005) throw new Error(`הסכומים צריכים להיות ${it.amount} ₪ בסך הכל`);
-      if (new Set(parts.map((p) => p.apt)).size !== parts.length) throw new Error('דירה מופיעה פעמיים');
-      const out = [];
-      for (const p of parts) { const r = await api('GET', `/api/allocate?apt=${p.apt}&amount=${p.amount}&date=${it.date}`); out.push({ apt: p.apt, amount: p.amount, tenancy: r.key, tenant: r.tenant, allocations: r.allocations }); }
-      it.splits = out; tr.querySelector('.who2').textContent = out.map((s) => s.apt + ': ' + (s.tenant || '') + ' (' + allocText(s.allocations) + ')').join(' · ');
-      tr.querySelector('.sel').checked = true;
-    } catch (err) { it.splits = null; tr.querySelector('.sel').checked = false; toast(err.message); }
-    return;
-  }
-  if (e.target.classList.contains('apt')) {
-    const v = e.target.value; it.mode = v === 'cash' ? 'cash' : ''; it.splits = null;
-    tr.querySelector('.spl').classList.toggle('hide', v !== 'split');
-    if (v === 'split' || v === 'cash') {
-      it.apt = null; it.ignore = false; it.tenancy = null; it.allocations = []; tr.querySelector('.al').value = '';
-      tr.querySelector('.who2').textContent = v === 'cash' ? 'מקושר לתשלומי המזומן' : 'כתבו דירה:סכום, מופרד בפסיקים';
-      tr.querySelector('.sel').checked = v === 'cash'; tr.querySelector('.learn').checked = false;
-      if (v === 'split') tr.querySelector('.spl').focus();
-      return;
+async function impChange(e) {
+  const tr = e.target.closest('tr[data-i], tr[data-d]'); if (!tr) return;
+  const i = +(tr.dataset.i ?? tr.dataset.d); const it = IMP.items[i]; const t = e.target;
+  try {
+    if (t.classList.contains('sel')) { it.sel = t.checked; return countSel(); }
+    if (t.classList.contains('learn')) { it.learn = t.checked; return; }
+    if (t.classList.contains('apt')) {
+      const v = t.value; it.pick = v; it.manual = true; it.open = false; it.sel = true; it.learn = false; it.lines = null;
+      if (v === 'split') { it.lines = [{ apt: null, amount: it.amount, allocations: [] }, { apt: null, amount: 0, allocations: [] }]; it.open = true; }
+      else if (v && v !== 'ignore' && v !== 'cash') { const l = { apt: +v, amount: it.amount, allocations: [] }; it.lines = [l]; await fillLine(it, l); it.learn = true; }
+      return redraw(i);
     }
-    it.apt = v && v !== 'ignore' ? +v : null; it.ignore = v === 'ignore';
-    if (it.apt) {
-      const r = await api('GET', `/api/allocate?apt=${it.apt}&amount=${it.amount}&date=${it.date}`);
-      it.tenancy = r.key; it.tenant = r.tenant; it.allocations = r.allocations; tr.querySelector('.al').value = allocText(it.allocations); tr.querySelector('.who2').textContent = r.tenant;
-    } else { tr.querySelector('.al').value = ''; tr.querySelector('.who2').textContent = ''; }
-    tr.querySelector('.sel').checked = !!it.apt || it.ignore; tr.querySelector('.learn').checked = !!it.apt;
-  }
-};
+    const ln = t.closest('.ln'); if (!ln) return;
+    const j = +ln.dataset.j; const l = it.lines[j];
+    if (t.classList.contains('lapt')) { l.apt = +t.value || null; await fillLine(it, l); return redraw(i); }
+    if (t.classList.contains('lamt')) {
+      l.amount = Math.max(0, round2(+t.value || 0)); await fillLine(it, l);
+      if (it.lines.length === 2) { const o = it.lines[1 - j]; o.amount = Math.max(0, round2(it.amount - l.amount)); await fillLine(it, o); }   // two apartments: the other gets the rest
+      return redraw(i);
+    }
+    if (t.classList.contains('mamt')) {   // one month's amount, typed
+      const idx = +t.dataset.mi; const v = Math.max(0, round2(+t.value || 0)); const d = calc.fromMi(idx);
+      l.allocations = l.allocations.filter((a) => calc.mi(a.y, a.m) !== idx);
+      if (v) l.allocations.push({ y: d.y, m: d.m, amount: v });
+      l.allocations.sort((a, b) => a.y - b.y || a.m - b.m);
+      t.closest('.mchip').classList.toggle('on', !!v);
+      tr.querySelector('.mtot').innerHTML = totText(it);
+      $(`#sec-bank tr[data-i="${i}"] .sumc`).innerHTML = rowSummary(it);
+    }
+  } catch (err) { toast(err.message); }
+}
+async function impClick(e) {
+  const b = e.target.closest('button'); const tr = e.target.closest('tr[data-i], tr[data-d]'); if (!b || !tr) return;
+  const i = +(tr.dataset.i ?? tr.dataset.d); const it = IMP.items[i];
+  try {
+    if (b.classList.contains('det')) { it.open = !it.open; if (it.open) await ensureInfo(it); return redraw(i); }
+    if (b.classList.contains('ladd')) { it.lines.push({ apt: null, amount: Math.max(0, round2(it.amount - it.lines.reduce((s, l) => s + l.amount, 0))), allocations: [] }); return redraw(i); }
+    if (b.classList.contains('lrm')) { it.lines.splice(+b.closest('.ln').dataset.j, 1); return redraw(i); }
+  } catch (err) { toast(err.message); }
+}
+for (const id of ['#impTable', '#impSureTable']) { $(id).onchange = impChange; $(id).onclick = impClick; }
+$('#sec-bank').addEventListener('change', (e) => { if (e.target.matches('.xsel, .msel')) countSel(); });
 $('#impCancel').onclick = async () => {
   await api('POST', '/api/import/cancel');
   rejectFile('הקובץ לא נשמר. אפשר לטעון אותו שוב בכל זמן.');
@@ -513,14 +618,21 @@ $('#impCancel').onclick = async () => {
 $('#commit').onclick = async () => {
   const items = [];
   try {
-    $$('#impTable tr[data-i]').forEach((tr) => {
-      if (!tr.querySelector('.sel').checked) return;
-      const it = IMP.items[tr.dataset.i];
-      if (it.ignore) { items.push({ key: it.key, ignore: true }); return; }
-      if (it.mode === 'cash' && it.cash) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, mergePayments: it.cash.ids }); return; }
-      if (it.splits) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, splits: it.splits.map((s) => ({ apt: s.apt, allocations: s.allocations })) }); return; }
-      if (!it.apt) { items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey }); return; }   // no apartment: waits for approval
-      items.push({ key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey, apt: it.apt, allocations: parseAlloc(tr.querySelector('.al').value), learn: tr.querySelector('.learn').checked });
+    IMP.items.forEach((it) => {
+      if (!it.sel) return;
+      const base = { key: it.key, date: it.date, desc: it.desc, amount: it.amount, ref: it.ref, refKey: it.refKey };
+      if (it.pick === 'ignore') return items.push({ key: it.key, ignore: true });
+      if (it.pick === 'cash' && it.cash) return items.push({ ...base, mergePayments: it.cash.ids });
+      if (!it.lines) return items.push(base);   // no apartment: waits for approval
+      const where = `(בשורה מ-${fdate(it.date)}, ${fmt2(it.amount)} ₪)`;
+      for (const l of it.lines) {
+        if (!l.apt) throw new Error(`חסרה דירה ${where}`);
+        if (Math.abs(l.allocations.reduce((s, a) => s + a.amount, 0) - l.amount) > 0.005) throw new Error(`החלוקה לחודשים של דירה ${l.apt} לא מסתכמת ל-${fmt2(l.amount)} ₪ ${where}`);
+      }
+      if (Math.abs(it.lines.reduce((s, l) => s + l.amount, 0) - it.amount) > 0.005) throw new Error(`הסכומים של הדירות לא מסתכמים לסכום בבנק ${where}`);
+      if (new Set(it.lines.map((l) => l.apt)).size !== it.lines.length) throw new Error(`דירה מופיעה פעמיים ${where}`);
+      if (it.lines.length > 1) return items.push({ ...base, splits: it.lines.map((l) => ({ apt: l.apt, allocations: l.allocations })) });
+      items.push({ ...base, apt: it.lines[0].apt, allocations: it.lines[0].allocations, learn: !!(it.manual && it.learn) });
     });
     $$('#expTable tr[data-x]').forEach((tr) => {
       if (!tr.querySelector('.xsel').checked) return;
@@ -539,6 +651,13 @@ $('#commit').onclick = async () => {
     await preview(); updatePend();
   } catch (e) { toast(e.message); }
 };
+// tnuot's tables scroll with the page: their header rows stay under the top bar (and under the filters, for the stored rows)
+function stickTops() {
+  const s = document.documentElement.style;
+  s.setProperty('--bar-h', ($('#bar') ? $('#bar').offsetHeight : 56) + 'px');
+  const f = $('#bankFilters'); s.setProperty('--filt-h', ($('#sec-bank').classList.contains('reviewing') || getComputedStyle(f).position !== 'sticky' ? 0 : f.offsetHeight) + 'px');
+}
+window.addEventListener('resize', stickTops);
 
 /* ================= BANK BALANCE (from the newest row of the bank file) ================= */
 let BANKINFO = null;
@@ -595,7 +714,7 @@ async function loadBank() {
   $('#bKind').innerHTML = `<option value="">כל המצבים (${bList.length})</option>` + Object.entries(B_KIND).map(([k, v]) => `<option value="${k}">${v} (${cnt(k)})</option>`).join('');
   // the current year unless the user picked another; with no rows this year, the newest year there is
   $('#bYear').value = keep.y && years.includes(+keep.y) ? keep.y : String(years.includes(new Date().getFullYear()) ? new Date().getFullYear() : (years[0] || '')); $('#bMonth').value = keep.m || ''; $('#bKind').value = keep.k || '';
-  renderBank();
+  renderBank(); stickTops();
 }
 const fmt2 = (n) => n.toLocaleString('he-IL', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
 function renderBank() {
